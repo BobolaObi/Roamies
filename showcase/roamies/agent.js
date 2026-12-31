@@ -243,6 +243,7 @@
       const x0 = open ? b.x.x : 0, x1 = open ? b.x.x + b.w.x : 0, y0 = open ? b.y.x : 0, y1 = open ? b.y.x + b.h.x : 0;
       const nx = open ? clamp(p[0], x0, x1) - p[0] : 1e4, ny = open ? clamp(p[1], y0, y1) - p[1] : 0, dz = Math.hypot(nx, ny);
       const typing = b?.input && !b.input.listen;
+      const rating = open && b.rate && !b.rate.said;
       // Reaching for a reply bubble: a slow, steady move towards it for a moment, or resting on it.
       // Thinking bubbles have nothing to click, so they never hold it.
       const toward = dz > 0 ? ((env0.mouse.vx ?? 0) * nx + (env0.mouse.vy ?? 0) * ny) / dz : 0;
@@ -251,7 +252,7 @@
       // Resting on it for a moment (not just passing over it after a fast flick).
       fol.rest = something && dz === 0 && sp < 200 ? fol.rest + env0.dt : 0;
       const onIt = fol.rest > 0.2;
-      return fol.reach > 0.15 || onIt || typing || R.panelHit?.(p[0], p[1]);
+      return fol.reach > 0.15 || onIt || typing || rating || R.panelHit?.(p[0], p[1]);
     };
     const env0 = { mouse: {}, dt: 0 };
     // From the tip to the body point: the cursor form's arrow tip sits up and left of it. The same offset in every form,
@@ -606,7 +607,7 @@
         if (!bb.hover && !bb.expanded && !R.voiceOut?.playing()) bb.dwell += dt;
         // Long enough to read, about 200 words a minute (#143: capped at 4.5 s, long replies closed mid-read).
         const linger = clamp(1.1 + bb.text.split(/\s+/).filter(Boolean).length / 3.3, 1.3, 30);
-        if (bb.kind === 'speech' && bb.dwell > linger && !R.keepReplies) close(bb);
+        if (bb.kind === 'speech' && bb.dwell > linger && !R.keepReplies && (!bb.rate || bb.rate.said || bb.dwell > 5)) close(bb);
         if (bb.kind === 'thought' && bb.dwell > 0.4) close(bb);
       }
     };
@@ -855,7 +856,7 @@
     const hitBubble = (bb, x, y) => bb && !bb.closing && !bb.ghost && x >= bb.x.x && x <= bb.x.x + bb.w.x && y >= bb.y.x && y <= bb.y.x + bb.h.x;
 
     // Back beside the cursor wherever it is now (they may have moved on meanwhile), else where it was when taken.
-    const penHome = () => R.sidebar?.dock?.() ?? (presence.ptr && besideCursor(fol.side < 0 ? 'left' : 'right', presence.ptr)) ?? pen.home ?? [m.x, m.y];
+    const penHome = () => pinSpot ? [pinSpot.x, pinSpot.y] : R.sidebar?.dock?.() ?? (presence.ptr && besideCursor(fol.side < 0 ? 'left' : 'right', presence.ptr)) ?? pen.home ?? [m.x, m.y];
     // Working in another app (act_in_app): it turns into its cursor and blinks from spot to spot as the helper reports
     // them, then back beside the user's cursor. Held like a drawing's pen, so it no longer chases the real cursor when
     // a step borrows it. Clicks don't wait for it: when spots come faster than it hops, it skips to the newest one.
@@ -981,9 +982,12 @@
           await penFly(hx - ox, hy - oy);
           if (!pen.held) return;
           penRelease();
-          api.place(hx, hy);
-          // It was following the cursor before the drawing: carry on, or it treats the cursor as in its way and hops off.
-          if (pen.follow && presence.ptr) station.byCursor = presence.ptr.slice();
+          if (pinSpot) api.pin(pinSpot.x, pinSpot.y);
+          else {
+            api.place(hx, hy);
+            // Resume following only if it was following before the drawing.
+            if (pen.follow && presence.ptr) station.byCursor = presence.ptr.slice();
+          }
           presence.lastActive = now;
           if (k.userForm && k.userForm !== k.form) await k.morph?.(k.userForm);
         },
@@ -1273,7 +1277,7 @@
           station.held = held;
           // A fullscreen game pinned the cursor (host.js): leave the spot beside it or under it, clear of where it's pinned.
           const pinned = R.game && presence.cursor;
-          if (pinned && !held && !pen.held && !station.moving && (station.byCursor || Math.hypot(m.x - pinned[0], m.y - pinned[1]) < AVOID())) {
+          if (pinned && !pinSpot && !held && !pen.held && !station.moving && (station.byCursor || Math.hypot(m.x - pinned[0], m.y - pinned[1]) < AVOID())) {
             const [x, y] = pickSpot(presence.cursor?.[0], presence.cursor?.[1], m.x, m.y);
             setStation(x, y); m.goTo(x, y); station.moving = true; station.flee = 0;
           }

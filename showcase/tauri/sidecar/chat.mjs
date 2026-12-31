@@ -89,6 +89,18 @@ function withoutLookups(messages) {
   });
 }
 
+// Strict local templates reject consecutive requests after a failed or cancelled turn (#300).
+function localHistory(messages) {
+  const out = [];
+  for (const m of messages) {
+    if (m.role === 'user' && out.at(-1)?.role === 'user') {
+      out.push({ role: 'assistant', content: [{ type: 'text', text: '[No reply was recorded.]' }] });
+    }
+    out.push(m);
+  }
+  return out;
+}
+
 // gg-agent replaces its internal transcript with transformContext's output. Save the original
 // exchanges separately and append only the current request, including during an interrupted save.
 export class ApiChat extends Agent {
@@ -100,7 +112,8 @@ export class ApiChat extends Agent {
       ...options, tools: menu?.tools ?? options.tools,
       transformContext: (msgs, opts) => {
         if (menu && msgs.length && isUserRequest(msgs.at(-1))) msgs = withoutLookups(msgs);
-        return options.transformContext(msgs, opts);
+        const fitted = options.transformContext(msgs, opts);
+        return options.provider === 'local' ? localHistory(fitted) : fitted;
       },
     });
     this.#menu = menu;

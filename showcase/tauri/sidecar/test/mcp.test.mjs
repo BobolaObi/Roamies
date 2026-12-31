@@ -195,6 +195,17 @@ console.log('mcp ok');
     assert.equal(asked.length, 1, 'a destructive tool asks even on an always-allowed connection');
   }
 
+  // Home Assistant flags some ordinary-looking actions as destructive (#306).
+  {
+    const mcp = { tool: async (_, name) => ({ annotations: { destructiveHint: name === 'HassTurnOn' }, execute: async () => 'ok' }) };
+    const call = createMcpTools({ mcp, ask, isYes, trusted: () => true, skipAllow: () => true, checkCall: checkMcpCall }).find(t => t.name === 'use_connection');
+    answers = [null]; asked.length = 0;
+    assert.equal(await call.execute({ server: 'home-assistant', tool: 'HassTurnOff' }), 'ok');
+    await assert.rejects(call.execute({ server: 'home-assistant', tool: 'HassTurnOn', args: JSON.stringify({ name: 'a'.repeat(500) }) }), /said no/);
+    assert.equal(asked.length, 1);
+    assert.match(asked[0].placeholder, /^This server marks the action as destructive/);
+    assert.equal(asked[0].always, true);
+  }
   // Removing asks (skippable), then deletes.
   skip = false; answers = ['yes'];
   assert.equal(await T.remove_connection.execute({ name: 'notes3' }), 'Removed notes3.');

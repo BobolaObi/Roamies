@@ -15,6 +15,7 @@
 // - Beats: when something slow starts (a web search, a page, the screen) and the model hasn't said anything,
 //   a short line ("One sec.", "On it." and 32 more, picked at random) plays so it's never silent. They're made once
 //   in the voice and kept, so they play instantly.
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -81,6 +82,8 @@ export function bundledBeats(dir = path.join(path.dirname(fileURLToPath(import.m
 // What the overlay says when a reply's voice fails (onProblem's argument): the service's own reason when there is one.
 export const voiceWhy = (message) => String(message ?? '').replace(/^(Gemini|Fish Audio):\s*/, '').replace(/[.\s]+$/, '');
 export function voiceProblemText(what, name) {
+  if (what === 'credit') return 'Fish Audio requires API credit. Check your API balance.';
+  if (what === 'access') return 'Fish Audio denied access. Check API access and credit.';
   if (what === 'key') return `My ${name} key isn't working, so replies are text for now.`;
   const why = typeof what === 'string' ? voiceWhy(what) : '';
   return why ? `My voice isn't working right now: ${why}. Replies are text for now.` : "My voice isn't working right now, so replies are text for now.";
@@ -92,6 +95,8 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   const all = { ...PROVIDERS, fish: { ...PROVIDERS.fish, Voice: FishVoiceImpl, account }, ...providers };
   let P = all.fish; // the service in use
   let key = null, voice = P.defaultVoice, pref = P.pick ?? P.models[0], model = pref, seq = 0, current = null, checking = null, downAt = 0;
+  // The overlay can outlive a sidecar restart. Never reuse its completed reply IDs.
+  const run = randomUUID(), nextId = () => `s${run}:${++seq}`;
   let long = null; // long replies (#222): { model, after } from setLong, or null (off)
   // A stand-in model (not the free tier, which the account check manages) gives way to the pick after a while.
   const backToPick = () => {
@@ -151,13 +156,13 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     return mine;
   }
 
-  // Returns the account check: { ok, credit } or { ok: false, reason: 'key' | 'network' }.
+  // Returns the account check: { ok, credit } or { ok: false, reason: 'key' | 'credit' | 'access' | 'network' }.
   async function check() {
     if (!key) return { ok: false, reason: 'key' };
     if (checking) return checking;
     const p = P;
     const mine = checking = p.account(key).then((a) => {
-      if (P !== p) return a; // the service was changed while this was out: its answer is about the old one
+      if (checking !== mine) return a; // the service or key changed while this check was in flight
       // No credit: the free tier. Credit again: back to the best model, else keep the paid one that worked.
       if (a.ok) model = a.credit != null && a.credit <= 0.01 && p.freeModel ? p.freeModel : model === p.freeModel ? pref : model;
       log(`${p.id}_account`, { ok: a.ok, reason: a.reason, model });
@@ -223,7 +228,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   function startLocal() {
     stopAll();
     lastReq = now(); keepWarm();
-    const id = `s${++seq}`, said = [], t0 = Date.now();
+    const id = nextId(), said = [], t0 = Date.now();
     let heard = false, done = false, v = null;
     const finish = (whole = false) => {
       if (done) return;
@@ -303,7 +308,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     if (!key) return null;
     stopAll();
     backToPick();
-    const id = `s${++seq}`, said = [], to = longNow();
+    const id = nextId(), said = [], to = longNow();
     let ended = false, tries = 0, v = null, heard = false, done = false, beat = false, t0 = Date.now();
     // A leg is the part of a reply on one model: the whole reply, or for a long one its start and then the rest in the
     // long-reply model. A try that fails before any of its leg's audio is retried on the next model down.
@@ -395,7 +400,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
             // Is it the key? Asked whether or not there's another model to try (Gemini has just the one).
             const a = await check();
             if (gone()) return;
-            if (!a.ok && a.reason === 'key') { onProblem('key'); return finish(); }
+            if (!a.ok && ['key', 'access', 'credit'].includes(a.reason)) { onProblem(a.reason); return finish(); }
             // The reply's own leg goes down from the pick, as it always has; the long-reply leg from its model.
             const c = base ? chain() : P.models.slice(P.models.indexOf(legModel));
             if (tries < c.length) {
@@ -425,7 +430,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   }
 
   return {
-    setKey(k) { if (localOn) return; if ((k || null) !== key) { beats = new Map(); dropPrewarm(); if (!k) stopAll(); } key = k || null; if (key) check(); },
+    setKey(k) { if (localOn) return; if ((k || null) !== key) { checking = null; beats = new Map(); dropPrewarm(); if (!k) stopAll(); } key = k || null; if (key) check(); },
     // The user's pick. Beats are remade in it; with no credit it stays on the free tier until there is some.
     setModel(m) {
       if (!P.models.includes(m) || m === P.freeModel || m === pref) return;

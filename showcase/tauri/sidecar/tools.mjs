@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/gg-engine';
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
-import { ASK, BLOCK, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
+import { ASK, BLOCK, checkDiscordSteps, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
 import { CARDS, DrawArgs, drawModelSchema, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, faviconFor, pickTextMatch, quizNote, readSecs, resolveTargets, unjson } from './draw.mjs';
 import { plain } from './intro.mjs';
 import { linuxSession, seesPointer } from './platform.mjs';
@@ -357,6 +357,35 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   let turn = 0;
   // Risky clicks the user allowed this request, as "app|kind": one Allow covers that kind in that app until the next request.
   let allowedClicks = { turn: -1, keys: new Set() };
+  let discord = { typed: new Set() };
+  async function guardDiscord(steps, spec, ctx, launch = false) {
+    if (!steps.some(s => ['type', 'fill', 'set', 'key', 'click', 'click_text', 'click_at', 'choose'].includes(s.do))) return;
+    const target = spec.replace(/^app:/, '');
+    if (!/discord/i.test(target) && !(lastRead?.turn === turn && spec === `window:${lastRead.win}` && /discord/i.test(lastRead.app))) {
+      const located = await hands('locate', spec).catch(async err => {
+        if (!launch || !spec.startsWith('app:') || !/No matching window/.test(err.message) || !await launchApp(target, hands)) throw err;
+        return hands('locate', spec);
+      });
+      const win = located?.window;
+      if (!win) throw new Error('Cannot verify the target window. Read it again first.');
+      if (!/discord/i.test(win?.app) && !/(?:^|[|—–-]\s*)Discord(?:\s*[|—–-]|$)/i.test(win?.title)) return;
+    }
+    const state = discord;
+    // Trust only live search focus, never a step's description or a previous window read.
+    const focus = steps.some(s => s.do === 'key' && /^(enter|return)$/i.test(s.key))
+      ? await hands('ui', spec, 'controls').then(r => r.controls?.find(c => c.focused && !c.offscreen), () => null) : null;
+    const search = /^(search field|searchbox|search box)$/i.test(focus?.role);
+    const v = checkDiscordSteps(steps, state, search);
+    if (v.level === BLOCK) throw new Error(v.reason);
+    if (v.level === ASK) {
+      // Reserve before asking: a refusal or a partial failure must not trigger a second attempt.
+      state.submitted = true;
+      const answer = await ask({ placeholder: v.reason, choices: ['Allow', "Don't allow"], always: true }, ctx?.signal);
+      if (!isYes(answer)) throw new Error('Discord send declined. Do not retry.');
+    }
+    for (const text of v.texts) state.typed.add(text);
+    return v.level === ASK;
+  }
   async function shotPoint(x, y) {
     const problem = shotProblem(lastShot, turn);
     if (problem) throw new Error(problem);
@@ -697,7 +726,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     };
   }
   // Fills in what cards fetch (photos, favicons) and does the actions, all checked by safety.mjs first.
-  async function prepare(beats, t, notes) {
+  async function prepare(beats, t, notes, ctx) {
     const marks = beats.flatMap((b) => b.marks);
     // Safety first, before any fetching or acting.
     for (const m of marks) {
@@ -725,6 +754,8 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         const steps = src.text != null ? [{ do: 'fill', field: src.text, text: m.text }]
           : src.id != null ? [{ do: 'click', id: m.at.live }, { do: 'type', text: m.text }]
             : [{ do: 'click_at', x: m.at.rect[0] + m.at.rect[2] / 2, y: m.at.rect[1] + m.at.rect[3] / 2, global: true }, { do: 'type', text: m.text }];
+        await guardDiscord(steps, app.app ? `app:${app.app}` : 'front', ctx);
+        ctx?.signal?.throwIfAborted();
         await hands('act', JSON.stringify({ steps, ...app }));
         if (lastShot) lastShot.used = true;
       }
@@ -772,7 +803,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           seg = await resolveTargets(beats.slice(sg.from, sg.to), look);
           // Typing needs the original place (its words or id) to act on; resolveTargets keeps it.
           seg.forEach((b, j) => b.marks.forEach((m, n) => { if (m.at) m.at.src = beats[sg.from + j].marks[m.from ?? n]?.at; }));
-          await prepare(seg, t, notes);
+          await prepare(seg, t, notes, ctx);
         } catch (e) {
           if (!k) throw e;
           notes.push(`Stopped before beat ${sg.from + 1}: ${e.message}`);
@@ -1010,6 +1041,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             else if (live && i < upTo && s.id != null) { const c = live(s.id); mapped.push({ ...s, id: c.id, label: c.label }); }
             else mapped.push(s);
           }
+          const discordApproved = await guardDiscord(mapped, spec, ctx, true);
           // Delete, pay, send, sign out: ask first, whatever the request was. The helper refuses these clicks without it.
           if (allowedClicks.turn !== turn) allowedClicks = { turn, keys: new Set() };
           const appName = sameApp && lastRead.app ? lastRead.app : asked;
@@ -1020,7 +1052,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
               const kind = riskyKind(label);
               // "front" or "browser" could be a different app by the next call, so those aren't remembered past this plan.
               const key = /^(front|browser)$/i.test(appName) ? null : `${appName.toLowerCase()}|${kind}`;
-              if (!inThisPlan.has(kind) && !(key && allowedClicks.keys.has(key))) {
+              if (!(discordApproved && kind === 'send') && !inThisPlan.has(kind) && !(key && allowedClicks.keys.has(key))) {
                 const where = appName === 'front' ? '' : ` in ${appName}`;
                 const covers = key ? ` Allow covers every "${kind}" click there for the rest of this request.` : '';
                 if (!(await confirm(`Click "${label}"${where}? It could delete, pay, send or sign out.${covers}`, ctx))) {
@@ -1036,17 +1068,21 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           // macOS and Windows ids are numbers; Linux (Hyprland) ids are hex strings. Keep each helper's shape.
           const winId = t.startsWith('window:') ? t.slice(7) : '';
           const plan = { steps: mapped, ...(t === 'front' ? {} : t.startsWith('window:') ? { window: /^\d+$/.test(winId) ? Number(winId) : winId } : { app: t }) };
-          const act = () => hands('act', JSON.stringify(plan));
+          const act = () => { ctx?.signal?.throwIfAborted(); return hands('act', JSON.stringify(plan)); };
           let res;
           try {
             try { res = await act(); }
             catch (err) {
-              // The app isn't open yet: open it (the same check as the open tool) and go on, instead of a round trip.
-              if (plan.app && /No matching window/.test(String(err?.message ?? err)) && await launchApp(plan.app, hands)) { res = await act(); return finish(res); }
-              // The window read earlier closed (a date picker or popup): use the app's front window instead.
-              if (!plan.window || !/No matching window/.test(String(err?.message ?? err))) throw err;
-              delete plan.window;
-              if (asked !== 'front' && lastRead?.app) plan.app = lastRead.app;
+              // Never carry a Discord approval or a window-specific target over to a different window.
+              if (discordApproved !== undefined || !/No matching window/.test(String(err?.message ?? err))) throw err;
+              if (plan.app) {
+                if (!await launchApp(plan.app, hands)) throw err;
+              } else {
+                if (!plan.window || mapped.some(s => s.id != null || s.global)) throw err;
+                delete plan.window;
+                if (asked !== 'front' && lastRead?.app) plan.app = lastRead.app;
+              }
+              await guardDiscord(mapped, plan.app ? `app:${plan.app}` : 'front', ctx);
               res = await act();
             }
           } finally {
@@ -1380,5 +1416,9 @@ Clears on dismissal, window change or next drawing. keep: true adds to existing 
     const b = r?.window?.bounds;
     return Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) ? b : null;
   }
-  return { tools, hands, whereNow, frontNow, frontBounds, ink: inkEvents, nextTurn: () => ++turn };
+  function nextTurn(words, retry) {
+    if (!retry) discord = { words, typed: new Set() };
+    return ++turn;
+  }
+  return { tools, hands, whereNow, frontNow, frontBounds, ink: inkEvents, nextTurn };
 }

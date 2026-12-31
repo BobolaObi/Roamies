@@ -36,6 +36,7 @@ for (const area of AREA_NAMES) {
   assert.match(p.raw, /zxqv never seen before/, 'the raw error is kept for the log');
 }
 assert.equal(explain('sign-in', 'zxqv').text, "Sign-in didn't work. Try again.");
+assert.match(explain('reply', 'ProviderError: Unable to generate parser for this template. Conversation roles must alternate user/assistant').text, /New Chat/);
 assert.equal(explain('reply', 'zxqv').text, "I couldn't get a reply. Try again.");
 assert.equal(explain('no such area', 'zxqv').code, 'E20', 'an unknown area is worded as a reply');
 

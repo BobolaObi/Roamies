@@ -98,6 +98,9 @@ assert.match(src('../../../desktop.html'), /canvas \{[^}]*-webkit-user-select: n
 // Regression: after a drawing the Sidekick stopped following the cursor and hopped away from it instead.
 {
   const agent = src('../../../roamies/agent.js'), rel = agent.slice(agent.indexOf('async release()'), agent.indexOf('place: (x, y) =>'));
+  const home = new Function('pinSpot', 'R', `${agent.slice(agent.indexOf('const penHome ='), agent.indexOf('const hand ='))} return penHome();`);
+  assert.deepEqual(home({ x: 940, y: 120 }, { sidebar: { dock: () => [10, 20] } }), [940, 120], 'the pin wins over the cursor and sidebar');
+  assert.match(rel, /if \(pinSpot\) api\.pin\(pinSpot\.x, pinSpot\.y\)/, 'restore the fixed anchor after drawing');
   assert.match(agent, /pen\.follow = !!station\.byCursor/, 'take() remembers whether it was following the cursor');
   assert.match(rel, /if \(pen\.follow && presence\.ptr\) station\.byCursor = presence\.ptr\.slice\(\)/, 'release() goes back to following');
 }

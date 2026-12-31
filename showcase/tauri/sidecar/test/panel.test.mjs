@@ -126,6 +126,7 @@ assert.equal(talk.querySelector('.cap').textContent, '⌃⌥');
 refresh({ tab: 'connections' });
 assert.equal($('.navi[aria-current]').dataset.page, 'abilities');
 assert.equal($('#tab-connections').getAttribute('aria-selected'), 'true');
+assert.match(document.body.textContent, /tools marked destructive/);
 
 // Model pricing belongs in the accessible tooltip, not a second inline description.
 $('#nav-speaking').click();

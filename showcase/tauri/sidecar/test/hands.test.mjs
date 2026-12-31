@@ -15,7 +15,7 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(a) + '\\n');
 const swap = ${JSON.stringify(path.join(dir, 'front.json'))};
 const win = fs.existsSync(swap) ? JSON.parse(fs.readFileSync(swap, 'utf8')) : { id: 7, app: 'TextEdit', title: 'notes.txt', bounds: [0, 0, 800, 600] };
 let o = { ok: true, window: win };
-if (a[0] === 'act') { const p = JSON.parse(a[1]); o = p.app === 'NoSuchAppRoamiesTest' ? { ok: false, error: 'No matching window is open.' } : { ok: true, done: p.steps.map((s) => s.do), window: win }; }
+if (a[0] === 'act') { const p = JSON.parse(a[1]); o = p.window === 999 || p.app === 'NoSuchAppRoamiesTest' ? { ok: false, error: 'No matching window is open.' } : { ok: true, done: p.steps.map((s) => s.do), window: win }; }
 // Live progress on stderr, as the real helpers write it: where each step lands, what it types, when it takes the cursor.
 if (a[0] === 'act' && JSON.parse(a[1]).app === 'HopTest') {
   for (const d of [{ ev: 'start', window: win, steps: 3 }, { ev: 'step', i: 0, do: 'click', label: 'Save', bounds: [100, 200, 80, 24] }, { ev: 'step', i: 1, do: 'key', label: 'cmd+a' },
@@ -24,7 +24,8 @@ if (a[0] === 'act' && JSON.parse(a[1]).app === 'HopTest') {
 }
 if (a[0] === 'act' && JSON.parse(a[1]).app === 'HoverTest') console.error('@' + JSON.stringify({ ev: 'step', i: 0, do: 'hover', label: 'Q3 report', bounds: [100, 200, 80, 24] }));
 if (a[0] === 'find-text') o = { ok: true, matches: [{ text: a[2], match: 'exact', role: 'button', bounds: [100, 100, 80, 24], window: win }] };
-if (a[0] === 'ui') o = { ok: true, window: win, controls: [], texts: [], note: 'Nothing to list.' };
+if (a[0] === 'locate' && a[1] === 'window:999') o.window = { id: 999, app: 'TextEdit' };
+if (a[0] === 'ui') o = { ok: true, window: win, controls: win.controls || [], texts: [], note: 'Nothing to list.' };
 if (a[0] === 'front') { if (win.slowFront) { const t = Date.now(); while (Date.now() - t < 2000); } o = { ok: true, app: win.app, title: win.title, ...(win.url ? { url: win.url } : {}) }; }
 if (a[0] === 'capture') { fs.writeFileSync(a[1], 'x'); o = { ok: true, file: a[1], window: win, pixels: [800, 600] }; }
 // A helper that dies before it answers (#238: Python failing to start in the AppImage), and one that answers nothing.
@@ -50,6 +51,53 @@ assert.ok(!calls().some((c) => c[0] === 'capture'), 'no window pictures taken wh
 // Regression: only a read_window step failed the call; it reads the window instead.
 assert.match(await tool('act_in_app').execute({ target: 'TextEdit', steps: [{ do: 'read_window' }] }, ctx), /^TextEdit — notes\.txt/);
 assert.ok(!calls().some((c) => c[0] === 'act' && JSON.parse(c[1]).steps.length === 0), 'no empty act sent');
+
+// Discord: Enter gets the same protection as Send; a model retry cannot double-type or resubmit.
+{
+  const asked = [];
+  const made = createTools({ allowActions: () => true, skipAllow: () => true, ui: noop, ask: async o => { asked.push(o); return 'yes'; } });
+  const act = made.tools.find(t => t.name === 'act_in_app');
+  const run = steps => act.execute({ target: 'Discord', steps }, ctx);
+  const type = { do: 'type', text: 'test one' }, enter = { do: 'key', key: 'Enter' };
+  const attempts = () => calls().filter(c => c[0] === 'act' && JSON.parse(c[1]).app === 'Discord').length;
+  made.nextTurn('Do not send messages');
+  await assert.rejects(run([type, enter]), /not to send/);
+  assert.equal(attempts(), 0);
+  made.nextTurn('Send test one');
+  await run([type]);
+  await assert.rejects(run([type, enter]), /Already attempted/);
+  await run([enter]);
+  assert.equal(asked.length, 1);
+  assert.ok(asked[0].always);
+  made.nextTurn('Send test one', true);
+  await assert.rejects(run([enter]), /do not retry/);
+  assert.equal(attempts(), 2);
+  made.nextTurn('Send again');
+  await run([type, { do: 'click_text', text: 'Send' }]);
+  assert.equal(asked.length, 2);
+  assert.equal(attempts(), 3);
+  const front = path.join(dir, 'front.json');
+  fs.writeFileSync(front, JSON.stringify({ id: 12, app: 'Discord', title: 'Messages' }));
+  made.nextTurn('Do not send messages');
+  await assert.rejects(act.execute({ target: 'front', steps: [enter] }, ctx), /not to send/);
+  await made.tools.find(t => t.name === 'read_window').execute({ target: 'Discord' });
+  await assert.rejects(act.execute({ target: 'front', steps: [enter] }, ctx), /not to send/);
+  assert.equal(asked.length, 2);
+  made.nextTurn('Draft only');
+  await assert.rejects(act.execute({ target: 'window:999', steps: [enter] }, ctx), /not to send/);
+  for (const app of ['Chromium', 'Zen', 'Orion']) {
+    fs.writeFileSync(front, JSON.stringify({ id: 12, app, title: 'general | Discord — ' + app }));
+    await assert.rejects(act.execute({ target: app, steps: [{ do: 'click_text', text: 'Enviar' }] }, ctx), /not to send/);
+  }
+  made.nextTurn('Find the channel and send test one');
+  fs.writeFileSync(front, JSON.stringify({ id: 12, app: 'Discord', controls: [{ role: 'search field', focused: true }] }));
+  await run([{ do: 'type', text: 'general' }, enter]);
+  assert.equal(asked.length, 2);
+  fs.writeFileSync(front, JSON.stringify({ id: 12, app: 'Discord', controls: [{ role: 'text area', focused: true }] }));
+  await run([type, enter]);
+  assert.equal(asked.length, 3);
+  fs.rmSync(front);
+}
 
 // A helper that ends without an answer fails the call with its exit code and last words, instead of an empty "{}"
 // that read as done (#238). Its live "@" progress lines stay out of the message.

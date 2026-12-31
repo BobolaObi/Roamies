@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { askedLine, exactWords, userWordsBlock, withWords } from './quote.mjs';
 import { roamiesRoot } from './store.mjs';
 import { withRole } from './subagents.mjs';
+import { checkMcpCall, SAFE } from './safety.mjs';
 
 // ~/Roamies (datadir.mjs): one visible folder, so no macOS privacy prompt; ROAMIES_DATA_DIR moves it for tests.
 export const agentsRoot = roamiesRoot;
@@ -366,15 +367,15 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
     const content = images.length ? [{ type: 'text', text }, ...images] : text;
     await saveState(a);
     agents.set(a.id, a);
-    spawn(a, { t: 'start', agent: { id: a.id, type: a.type, dir: a.dir, deliverTo: a.deliverTo, returns: a.returns, userName, allow: config.allowActions(), maxTurns: LIMITS.turns, connections: config.connections?.names() ?? [] }, model: md, content });
+    spawn(a, { t: 'start', agent: { id: a.id, type: a.type, dir: a.dir, deliverTo: a.deliverTo, returns: a.returns, userName, allow: config.allowActions(), maxTurns: LIMITS.turns, connections: config.connections?.names() ?? [] }, model: md, content }, scheduled);
     tell('launch', a);
     log('agent_start', { id: a.id, type: a.type, provider: md.provider, model: md.model, route: md.route, run: a.runs });
     return a;
   }
 
-  function spawn(a, startMsg) {
+  function spawn(a, startMsg, scheduled) {
     const child = fork(runner, [], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'advanced', env: { ...process.env, ROAMIES_AGENT: a.id } });
-    const p = { child, beat: now(), event: now(), end: null, stopping: null, kill: null };
+    const p = { child, scheduled, controller: new AbortController(), beat: now(), event: now(), end: null, stopping: null, kill: null };
     procs.set(a.id, p);
     for (const s of [child.stdout, child.stderr]) s?.on('data', (d) => process.stderr.write(`[agent ${a.id}] ${d}`));
     child.on('message', (m) => onMessage(a, p, m));
@@ -385,7 +386,7 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
   }
 
   function onMessage(a, p, m) {
-    if (!m || typeof m !== 'object') return;
+    if (p.controller.signal.aborted || !m || typeof m !== 'object') return;
     p.beat = now();
     if (m.t === 'tick') p.event = now();
     else if (m.t === 'tool') { p.event = now(); a.tool = GLYPH[m.name] ?? null; update(a); }
@@ -407,20 +408,34 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
         .then((value) => { if (p.child.connected) p.child.send({ t: 'reply', id: m.id, value }); });
     } else if (m.t === 'mcp') {
       p.event = now();
-      Promise.resolve().then(() => connection(m)).then((value) => ({ value }), (e) => ({ error: String(e?.message ?? e).slice(0, 500) }))
-        .then((value) => { if (p.child.connected) p.child.send({ t: 'reply', id: m.id, value }); });
+      const { signal } = p.controller;
+      // A connection may ignore cancellation. Stop waiting and discard its late reply anyway.
+      const stopped = Promise.withResolvers();
+      const cancel = () => stopped.resolve();
+      signal.addEventListener('abort', cancel, { once: true });
+      Promise.race([connection(m, p.scheduled, signal), stopped.promise])
+        .then((value) => ({ value }), (e) => ({ error: String(e?.message ?? e).slice(0, 500) }))
+        .then((value) => {
+          signal.removeEventListener('abort', cancel);
+          if (!signal.aborted && p.child.connected) p.child.send({ t: 'reply', id: m.id, value });
+        });
     } else if (m.t === 'finish') a.result = m.result;
     else if (m.t === 'end') p.end = m;
   }
-  // The agent's connection_tools and use_connection run on the chat's live connections (its safety check and yes
-  // happen in the agent, as in the chat).
-  async function connection({ op, server, tool, query, args }) {
+  async function connection({ op, server, tool, query, args }, scheduled, signal) {
     const c = config.connections;
     if (!c) throw new Error('Connections aren\'t available to agents here.');
     if (op === 'tools') return c.tools(String(server), String(query ?? ''));
     const t = await c.tool(String(server), String(tool));
-    if (op === 'tool') return { annotations: t.annotations ?? null, trusted: !!c.trusted?.(String(server)) };
-    if (op === 'call') return t.execute(args && typeof args === 'object' ? args : {});
+    signal.throwIfAborted();
+    const trusted = !!c.trusted?.(String(server));
+    // Recheck at execution: Skip Allow isn't consent to unattended changes (#293).
+    if (scheduled) {
+      const v = checkMcpCall({ name: tool, annotations: t.annotations });
+      if (v.level !== SAFE && (v.always || !trusted)) throw new Error('Scheduled runs can only read or use ordinary tools on Always allow connections. Ask in chat instead.');
+    }
+    if (op === 'tool') return { annotations: t.annotations ?? null, trusted };
+    if (op === 'call') return t.execute(args && typeof args === 'object' ? args : {}, { signal });
     throw new Error(`Unknown connection request: ${op}`);
   }
   function resume(a) {
@@ -432,6 +447,7 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
   async function finish(a, p, code, signal) {
     if (procs.get(a.id) !== p) return;
     procs.delete(a.id);
+    p.controller.abort();
     clearTimeout(p.kill);
     if (a.state === 'working' && a.workFrom) a.workMs += now() - a.workFrom;
     a.workFrom = null; a.ask = null; a.ended = now(); a.tool = null;
@@ -464,6 +480,7 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
     if (!a || !p) return false;
     if (p.stopping) return true;
     p.stopping = { state, reason };
+    p.controller.abort();
     try { p.child.kill('SIGTERM'); } catch {}
     p.kill = setTimeout(() => { try { p.child.kill('SIGKILL'); } catch {} }, LIMITS.killMs);
     return true;

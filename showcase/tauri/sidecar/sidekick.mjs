@@ -1607,7 +1607,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       beatText += ev.text;
       if (beatText.length > 40 || /\n/.test(beatText)) releaseBeat(false); // too long to be a beat
     });
-    const turn = nextTurn();
+    const turn = nextTurn(turnWords, retrying);
     requestNo = turn;
     logLine('request', { turn, model: config.model, chars: text.length, image: !!image, session: session?.id });
     const use = { t: Date.now(), model: config.model, calls: 0, tools: 0, in: 0, cacheRead: 0, cacheWrite: 0, out: 0 };
@@ -2058,6 +2058,7 @@ async function removeVoiceKey(id = tts().id) {
 // A key for Fish Audio or Gemini: checked, saved, and that service is then the one that speaks.
 // note(text, bad, problem): typed into the panel or the setup guide, so how it went shows there too, next to the field.
 const KEY_STORE = MAC ? 'Keychain' : LINUX ? 'keyring' : '';
+let voiceLogin = 0, voiceWrite = Promise.resolve();
 async function voiceKeyLogin({ provider = tts().id, thenVoice = false, given = null, note = null } = {}) {
   const t = TTS[provider];
   if (!t) return;
@@ -2065,34 +2066,46 @@ async function voiceKeyLogin({ provider = tts().id, thenVoice = false, given = n
   const key = (given ?? (await ask({ prompt: `Paste your ${t.name} API key`, placeholder: `${t.name} API key`, mask: true })))?.trim();
   if (!key) return note?.(`Paste your ${t.name} key first.`, true);
   if (!/^[\x21-\x7e]{8,512}$/.test(key)) return say(`That doesn't look like a ${t.name} key. Copy it again from ${t.site}.`, 'concerned');
+  const attempt = ++voiceLogin;
+  await voiceWrite;
+  if (attempt !== voiceLogin) return;
   const was = tts().id;
   await useTts(t.id, key);
+  if (attempt !== voiceLogin) return;
   const a = await speech.check();
-  if (!a.ok) {
-    await useTts(was);
-    return say(a.reason === 'key' ? `That key didn't work. Copy it again from ${t.site} and retry.` : `I couldn't reach ${t.name}. Check the connection and try again.`, 'concerned');
-  }
-  // Gemini's account check passes for keys it then won't speak with (a region it refuses, say): try a word first.
-  const tried = t.id === 'gemini' ? await speech.probe() : { ok: true };
-  if (!tried.ok && tried.status >= 400 && tried.status < 500 && tried.status !== 429) {
-    await useTts(was);
-    return say(`${t.name} took that key but won't speak with it: ${voiceWhy(tried.message)}.`, 'concerned');
-  }
-  try { await secrets.set(t.secret, key); config[`${t.id}KeySaved`] = true; } catch (e) {
-    console.error('voice key save', e.message);
-    await useTts(was);
-    const p = problem('key', e, { store: KEY_STORE });
-    return say(p.text, 'concerned', p);
-  }
-  ttsKeys[t.id] = 'own';
-  config.tts = t.id;
-  if (thenVoice || config.replies !== 'voice') config.replies = 'voice';
-  saveConfig(); agentStale = true;
-  menu(); if (onboarding) obState();
-  voiceProblemAt = 0; // a new key's first failure is said straight away
-  if (!tried.ok) return say(`${t.name} key saved, but it won't speak yet: ${voiceWhy(tried.message)}. Replies are text until it does.`, 'concerned');
-  note?.(`${t.name} key saved. Voice is on.`);
-  speakLine(speech.model.endsWith('-free') ? "Voice is on, on Fish Audio's free model since the account has no credit." : 'Voice is on. This is how I sound.');
+  if (attempt !== voiceLogin) return;
+  // Gemini can accept a key for account checks but refuse to speak with it.
+  const tried = a.ok && t.id === 'gemini' ? await speech.probe() : { ok: true };
+  if (attempt !== voiceLogin) return;
+  // Checks can overlap, but the next attempt must wait for a save or restore already in progress.
+  const writing = Promise.withResolvers();
+  voiceWrite = writing.promise;
+  try {
+    if (!a.ok) {
+      await useTts(was);
+      if (a.reason === 'credit' || a.reason === 'access') return say(voiceProblemText(a.reason, t.name), 'concerned');
+      return say(a.reason === 'key' ? `That key didn't work. Copy it again from ${t.site} and retry.` : `I couldn't reach ${t.name}. Check the connection and try again.`, 'concerned');
+    }
+    if (!tried.ok && tried.status >= 400 && tried.status < 500 && tried.status !== 429) {
+      await useTts(was);
+      return say(`${t.name} took that key but won't speak with it: ${voiceWhy(tried.message)}.`, 'concerned');
+    }
+    try { await secrets.set(t.secret, key); config[`${t.id}KeySaved`] = true; } catch (e) {
+      console.error('voice key save', e.message);
+      await useTts(was);
+      const p = problem('key', e, { store: KEY_STORE });
+      return say(p.text, 'concerned', p);
+    }
+    ttsKeys[t.id] = 'own';
+    config.tts = t.id;
+    if (thenVoice || config.replies !== 'voice') config.replies = 'voice';
+    saveConfig(); agentStale = true;
+    menu(); if (onboarding) obState();
+    voiceProblemAt = 0; // a new key's first failure is said straight away
+    if (!tried.ok) return say(`${t.name} key saved, but it won't speak yet: ${voiceWhy(tried.message)}. Replies are text until it does.`, 'concerned');
+    note?.(`${t.name} key saved. Voice is on.`);
+    speakLine(speech.model.endsWith('-free') ? "Voice is on, on Fish Audio's free model since the account has no credit." : 'Voice is on. This is how I sound.');
+  } finally { writing.resolve(); }
 }
 
 // ---------- updates ----------

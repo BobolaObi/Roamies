@@ -66,7 +66,7 @@
       let mask = null, EW = 800, EH = 600;
       const startAct = (name, quiet) => {
         if (pres.state !== 'shown') { pending = name; return; }
-        act = { name, a: 0, dur: name === 'upset' ? 3.4 : name === 'hype' ? 2.8 : 3.1 };
+        act = { name, quiet, a: 0, dur: name === 'upset' ? 3.4 : name === 'hype' ? 2.8 : 3.1 };
         m.mode = 'rest'; m.rest = act.dur;
         if (name === 'remind') face.set('surprised', 0.3);
         if (!quiet) S(name);
@@ -668,7 +668,7 @@
             m.mode = 'rest'; m.rest = Math.max(m.rest, 0.3);
             if (act.a >= act.dur) { act = null; m.rest = rand(0.4, 1.2); nextAct = rand(2.5, 5); }
           } else if (!performing && !m.native && !plug?.busy?.() && env.sleepy < 0.5 && !m.dragging && !m.flung && (nextAct -= dt) <= 0) {
-            startAct(ACTS[actIdx++ % ACTS.length]);
+            startAct(ACTS[actIdx++ % ACTS.length], o.quietIdle);
           }
           const A = act?.name, a = act?.a ?? 0;
           // A speech bubble is up: keep the gesture, skip the confetti, steam and flames, hop lower.
@@ -683,7 +683,7 @@
             tr = [0.92, -0.95 - 0.3 * Math.max(0, p)]; tl = [-0.92, -0.95 - 0.3 * Math.max(0, -p)];
             const hop = Math.abs(Math.sin(a * 6.5));
             oy = -hop * R * (calm ? 0.1 : 0.26);
-            if (hop < 0.12 && prevHop >= 0.12) { sq.kick(6); S('hop'); }
+            if (hop < 0.12 && prevHop >= 0.12) { sq.kick(6); if (!act.quiet) S('hop'); }
             prevHop = hop;
             face.set('happy', 0.15);
             if (!calm && Math.random() < dt * 30) spawn(m.x + rand(-R, R), m.y - R * 1.1 + oy, rand(-130, 130), rand(-280, -120), 540, [L, L - 1, 1][(Math.random() * 3) | 0], 0, 0.8);
@@ -698,7 +698,7 @@
             tl = [0.36, 0.56]; tr = [-0.36, 0.62];
             const burst = a % 0.9 < 0.32;
             ox = burst ? Math.sin(a * 48) * R * 0.05 : 0;
-            if (burst && !act.stomped) { sq.kick(8); act.stomped = true; S('stomp'); }
+            if (burst && !act.stomped) { sq.kick(8); act.stomped = true; if (!act.quiet) S('stomp'); }
             if (!burst) act.stomped = false;
             if (!calm && Math.random() < dt * 16) { const s = Math.random() < 0.5 ? -1 : 1; spawn(m.x + s * R * 0.55, m.y - R * 0.8, s * rand(10, 45), rand(-120, -60), -25, Math.max(1, L - 1), 1, 1.1); }
           } else if (A === 'motivate') {
@@ -748,7 +748,7 @@
           if (pres.state === 'shown' && pres.u >= 1 && m.flung && !wasFlung) S('whoosh');
           wasFlung = m.flung;
           const asleep = env.sleepy > 0.5;
-          if (!performing) {
+          if (!performing && !o.quietIdle) {
             if (asleep !== wasAsleep) { S(asleep ? 'yawn' : 'wake'); snoreT = 3; wasAsleep = asleep; }
             else if (asleep && (snoreT -= dt) <= 0) { S('snore'); snoreT = 3.6; }
           }

@@ -615,7 +615,15 @@
         // A spot on another display isn't this overlay's to show.
         if (px >= 0 && py >= 0 && px <= innerWidth && py <= innerHeight) { hand?.begin(); hand?.at(px, py, { tap: !m.step.hover }); }
       } else if (m.borrow) hand?.begin();
-      else { handsBusy = !!m.on; if (handsBusy) setHot(false); else hand?.end(); }
+      else {
+        handsBusy = !!m.on;
+        if (handsBusy) setHot(false);
+        else hand?.end()?.then(() => {
+          // In capsule mode the cursor only visits for the helper's steps (#297).
+          const a = getAgent();
+          if (notchOn() && !handsBusy && !ask && a?.visible && !a.pen?.held) a.hide();
+        });
+      }
       return;
     }
     // Launch (and the relaunch after an update): the capsule says hi when it's on, else the Roamie waves by the cursor.

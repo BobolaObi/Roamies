@@ -121,7 +121,34 @@ export const isRiskyClick = (label) => RISKY_CLICK.test(String(label ?? ''));
 // Which kind of risky click a label is ("Delete post" → "delete"), so one yes can cover the same kind and no other.
 export function riskyKind(label) {
   const m = RISKY_CLICK.exec(String(label ?? ''));
-  return m ? (m[1] ?? m[0]).toLowerCase().replace(/\s+/g, ' ') : null;
+  if (!m) return null;
+  const kind = (m[1] ?? m[0]).toLowerCase().replace(/\s+/g, ' ');
+  return /^(enviar|envoyer|senden|invia|verzenden|hantar|kirim|发送|發送|送信|전송|보내기)$/.test(kind) ? 'send' : kind;
+}
+
+// In Discord, Return submits a message and the Windows helper types newlines as Return (#308).
+export function checkDiscordSteps(steps, { words = '', typed = new Set(), submitted = false } = {}, searchFocused = false) {
+  const texts = [];
+  let sends = 0;
+  for (const s of steps) {
+    const navigating = searchFocused && s.do === 'key' && /^(enter|return)$/i.test(s.key);
+    if (s.do !== 'type') searchFocused = false;
+    if (['type', 'fill', 'set'].includes(s.do) && s.text) {
+      if (/[\r\n]/.test(s.text)) return verdict(BLOCK, 'A line break can send a Discord message. Leave it as a draft in chat.');
+      if (searchFocused) continue;
+      const text = s.text.trim();
+      if (text && (typed.has(text) || texts.includes(text))) return verdict(BLOCK, 'Already attempted that Discord text. Check the draft or chat; do not type it again.');
+      if (text) texts.push(text);
+    }
+    if (navigating) continue;
+    const label = s.do === 'click_text' ? s.text : s.do === 'click' ? s.label : s.do === 'choose' ? s.option : null;
+    if ((s.do === 'key' && /(?:^|\+)(enter|return)$/i.test(String(s.key).replace(/\s/g, ''))) ||
+        (label && riskyKind(label) === 'send') ||
+        s.do === 'click_at' || (s.do === 'click' && !label)) sends++;
+  }
+  if (sends && /\b(?:do not|don['’]?t|never|not to|without)\s+(?:ever\s+)?send(?:ing)?\b|\bdraft only\b/i.test(words)) return verdict(BLOCK, 'The user said not to send. Leave the draft alone.');
+  if (sends > 1 || (submitted && (sends || texts.length))) return verdict(BLOCK, 'Only one Discord submission per request. Check the chat; do not retry.');
+  return { ...verdict(sends ? ASK : SAFE, sends ? 'This could send a Discord message. Allow once?' : ''), texts };
 }
 
 /** Tool arguments as they go in the activity log: anything typed into fields or files becomes its length. */

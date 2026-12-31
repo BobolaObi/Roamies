@@ -410,6 +410,31 @@ console.log('safety loophole tests: passed');
   assert.notEqual(riskyKind('Delete'), riskyKind('Send'));
   console.log('risky kind tests: passed');
 }
+// Discord send paths are checked before any step in the batch runs.
+{
+  const { checkDiscordSteps: check, riskyKind } = await import('../safety.mjs');
+  const type = { do: 'type', text: 'test one' }, enter = { do: 'key', key: 'return' };
+  assert.equal(check([type]).level, SAFE);
+  for (const send of [enter, { do: 'key', key: 'Ctrl + Enter' }, { do: 'click_text', text: 'Send message' }, { do: 'choose', option: 'Send' }, { do: 'click', id: 3 }, { do: 'click_at', x: 2, y: 4 }]) {
+    assert.equal(check([type, send]).level, ASK);
+    for (const words of ['Do not send messages', 'Don’t send it', 'draft only']) assert.equal(check([type, send], { words }).level, BLOCK);
+  }
+  for (const label of ['Enviar', 'Envoyer', 'Senden', 'Invia', 'Verzenden', 'Hantar', 'Kirim', '发送', '發送', '送信', '전송', '보내기']) {
+    assert.equal(riskyKind(label), 'send');
+    assert.equal(check([{ do: 'click_text', text: label }], { words: 'draft only' }).level, BLOCK);
+  }
+  for (const step of [{ do: 'click', id: 3 }, { do: 'click_at', x: 2, y: 4 }]) {
+    assert.equal(check([step]).level, ASK);
+    assert.equal(check([step], { words: 'never send' }).level, BLOCK);
+  }
+  assert.equal(check([type, enter], {}, true).level, SAFE);
+  assert.equal(check([{ do: 'key', key: 'Tab' }, enter], {}, true).level, ASK);
+  assert.equal(check([type, type]).level, BLOCK);
+  assert.equal(check([enter, enter]).level, BLOCK);
+  assert.equal(check([{ do: 'fill', text: 'a\nb' }]).level, BLOCK);
+  assert.equal(check([type], { typed: new Set([type.text]) }).level, BLOCK);
+  assert.equal(check([enter], { submitted: true }).level, BLOCK);
+}
 // web_fetch checks where a name really points before each request and redirect hop.
 {
   const { checkFetch } = await import('../safety.mjs');

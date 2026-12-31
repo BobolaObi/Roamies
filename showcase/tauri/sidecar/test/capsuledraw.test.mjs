@@ -92,4 +92,17 @@ notch.enabled = true; // as the setting does mid-reply, when the Roamie is left 
 await R.ink.whenIdle();
 assert.equal(agent.pen.held, false, 'and lets it go even though the capsule came on meanwhile');
 assert.equal(seen.release, 2);
+
+// The hand comes out for app actions, then leaves the capsule alone, even mid-turn.
+agent.hand.begin = () => agent.show();
+agent.hand.end = async () => {};
+for (const enabled of [true, false]) {
+  notch.enabled = enabled;
+  const hands = (msg) => window.__roamieHost({ kind: 'hands', ...msg });
+  hands({ on: true }); hands({ borrow: true });
+  assert.equal(agent.visible, true);
+  hands({ on: false });
+  await wait(0);
+  assert.equal(agent.visible, !enabled, 'only the cursor appearance stays out');
+}
 console.log('capsule drawing tests: passed');

@@ -108,6 +108,16 @@ for (const provider of ['openai', 'gemini', 'deepseek', 'local', 'anthropic']) {
     assert.equal(continued[5].content[0].text, 'Part two.');
     assert.doesNotMatch(JSON.stringify(continued), /load_tools|<live-state>|\[excerpt\]/);
     assert.equal(replies.length, 0);
+    const interrupted = [user('Earlier question'), user('Interrupted question')];
+    const resumed = new ApiChat({ provider, model: 'fixture', priorMessages: interrupted, tools: [],
+      promptCacheKey: 'roamies-fixture', transportSessionId: 'roamies-fixture',
+      resolveCredentials: async () => ({ apiKey: 'fixture' }), transformContext: msgs => msgs });
+    replies.push(assistant(text('Recovered.')));
+    await ask(resumed, 'New question');
+    const roles = requests.at(-1).messages.map(m => m.role);
+    assert.deepEqual(roles, provider === 'local' ? ['user', 'assistant', 'user', 'assistant', 'user'] : ['user', 'user', 'user']);
+    assert.deepEqual(resumed.getMessages().slice(0, 2), interrupted, 'leave the real transcript alone');
+    assert.doesNotMatch(JSON.stringify(resumed.getMessages()), /No reply was recorded/);
   } finally { providerRegistry.register(provider, originalProvider); }
 }
 assert.deepEqual(previous, original);

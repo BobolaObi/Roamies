@@ -63,6 +63,14 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
   assert.equal(made.length, 1); assert.deepEqual(problems, ['key']);
   assert.deepEqual(out.at(-1), { kind: 'speech', id: r.id, end: true });
 }
+for (const reason of ['credit', 'access']) {
+  const { sp, problems } = setup({ ok: false, reason });
+  sp.setKey('k'); sp.start().say('Hi.');
+  await made[0].onError(Object.assign(new Error('Fish Audio refused'), { heard: false }));
+  assert.equal(made.length, 1);
+  assert.deepEqual(problems, [reason]);
+  assert.match(voiceProblemText(reason, 'Fish Audio'), /credit/i);
+}
 { // Fails after audio started: no retry (it would repeat itself), no problem shown, just ends.
   const { sp, problems, out } = setup();
   sp.setKey('k');
@@ -230,6 +238,22 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
   answer({ ok: true, credit: 0 }); await tick(); await tick();
   assert.equal(sp.model, PROVIDERS.gemini.pick, 'not the Fish free tier');
   assert.deepEqual(await sp.check(), { ok: true, credit: null }, 'and the next check asks Gemini');
+}
+{ // A replacement key must not inherit a pending rejection or another account's credit (#281).
+  const old = Promise.withResolvers(), replacement = Promise.withResolvers();
+  const checked = [];
+  const { sp } = setup(undefined, [], undefined, { account: k => {
+    checked.push(k);
+    return k === 'first' ? old.promise : replacement.promise;
+  } });
+  sp.setKey('first');
+  sp.setKey('replacement');
+  const result = sp.check();
+  assert.deepEqual(checked, ['first', 'replacement']);
+  replacement.resolve({ ok: true, credit: 4 });
+  assert.deepEqual(await result, { ok: true, credit: 4 });
+  old.resolve({ ok: true, credit: 0 }); await tick();
+  assert.equal(sp.model, sp.pick, 'a late check cannot switch the new key to the free tier');
 }
 // Silence at both ends of a beat is cut (a little is kept), so it starts the moment it plays.
 {
@@ -559,4 +583,29 @@ console.log('bundled beats: passed');
   assert.deepEqual(feels, [['joy', 7], [null, 26], ['sad', 35]], 'the beat and spoken text before each; no repeat; no cue is a plain face');
   assert.ok(out.filter((m) => 'feel' in m).every((m) => m.id === r.id && m.kind === 'speech'));
   console.log('speaker feeling tests: passed');
+}
+
+// A slow login must not replace a newer saved key or restore the previous account.
+{
+  const src = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+  const login = new Function('speech', 'useTts', 'secrets', `
+    const TTS = { fish: { id: 'fish', name: 'Fish Audio', secret: 'fish' } }, tts = () => TTS.fish;
+    const ttsKeys = {}, config = {}, onboarding = false, sayOut = () => {}, saveConfig = sayOut, menu = sayOut, speakLine = sayOut;
+    let agentStale, voiceProblemAt;
+    ${src.slice(src.indexOf('let voiceLogin ='), src.indexOf('// ---------- updates ----------'))}
+    return voiceKeyLogin;
+  `);
+  for (const ok of [false, true]) {
+    const pending = Promise.withResolvers(), checking = Promise.withResolvers(), saved = [], applied = [];
+    const run = login({ model: 'test', check() {
+      if (applied.length > 1) return { ok: true };
+      checking.resolve(); return pending.promise;
+    } }, (_, key) => applied.push(key), { set: (_, key) => saved.push(key) });
+    const first = run({ given: 'first-test' });
+    await checking.promise;
+    await run({ given: 'second-test' });
+    pending.resolve({ ok }); await first;
+    assert.deepEqual(saved, ['second-test']);
+    assert.deepEqual(applied, ['first-test', 'second-test']);
+  }
 }

@@ -1154,7 +1154,7 @@
     return {
       body: [
         group('App permissions', null, null,
-          toggle('Allow every connection', 'I still ask to delete, send or pay.', !!state.trustAll, () => act('mcp:trustall'), 'trustall')),
+          toggle('Allow every connection', 'I still ask for risky actions and tools marked destructive.', !!state.trustAll, () => act('mcp:trustall'), 'trustall')),
         el('div', { className: 'group paged' }, box),
       ],
       foot: foot(btn('Connect an app', () => act('askconnect', true), { k: 'askconnect' }), nav),

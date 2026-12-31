@@ -14,4 +14,12 @@ assert.match(host, /a\.say\(e\.message, \{ mood: 'concerned', tone: 'error' \}\)
 assert.match(agent, /rate: \(onRate\) => \{\s*if \(!b \|\| b\.kind !== 'speech' \|\| b\.closing \|\| b\.ghost \|\| b\.input \|\| !b\.text\) return false;/, 'only under a reply on show');
 assert.match(agent, /G\.chrome\(ctx, f\.x, f\.y, f\.w, f\.h, \{ tail, \.\.\.\(bb\.tone === 'error' \? \{ edge: G\.CORAL \} : \{\}\) \}\);/, 'errors get the coral edge');
 assert.match(agent, /rt\.said = i \? 'Noted\. Tell me what to fix\.' : 'Thanks, noted\.'; rt\.rects = \[\];/, 'either answer is acknowledged and takes no more clicks');
+// Test the actual follow decision on a fast approach, outside the slow-hover threshold.
+const hold = new Function('b', 'env0', 'fol', 'R', 'clamp', `${agent.slice(agent.indexOf('const followHold ='), agent.indexOf('const env0 ='))} return followHold([10, 20]);`);
+const bubble = { x: { x: 200 }, y: { x: 0 }, w: { x: 300 }, h: { x: 100 }, rate: { said: '' } };
+const moving = () => hold(bubble, { mouse: { vx: 950, vy: 0 }, dt: 0.016 }, { rest: 0, reach: 0 }, {}, (v, l, h) => Math.max(l, Math.min(v, h)));
+assert.ok(moving(), 'a rating waits for the pointer');
+assert.match(agent, /!bb\.rate \|\| bb\.rate\.said \|\| bb\.dwell > 5/, 'even a one-word reply gives time to reach the rating');
+bubble.rate.said = 'Thanks, noted.';
+assert.ok(!moving(), 'following resumes after the click');
 console.log('cursor rating tests: passed');

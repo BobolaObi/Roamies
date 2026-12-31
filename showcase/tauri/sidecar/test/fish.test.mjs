@@ -102,6 +102,8 @@ const fake = (status, body) => async () => ({ status, ok: status < 300, json: as
 assert.deepEqual(await fishAccount('k', { fetchImpl: fake(200, { credit: '4.55' }) }), { ok: true, credit: 4.55 });
 assert.deepEqual(await fishAccount('k', { fetchImpl: fake(200, {}) }), { ok: true, credit: null });
 assert.deepEqual(await fishAccount('k', { fetchImpl: fake(401, {}) }), { ok: false, reason: 'key' });
+assert.deepEqual(await fishAccount('k', { fetchImpl: fake(402, {}) }), { ok: false, reason: 'credit' });
+assert.deepEqual(await fishAccount('k', { fetchImpl: fake(403, {}) }), { ok: false, reason: 'access' });
 assert.deepEqual(await fishAccount('k', { fetchImpl: fake(500, {}) }), { ok: false, reason: 'network' });
 assert.deepEqual(await fishAccount('k', { fetchImpl: async () => { throw new Error('offline'); } }), { ok: false, reason: 'network' });
 console.log('fish voice tests: passed');

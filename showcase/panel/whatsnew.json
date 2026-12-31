@@ -1,6 +1,24 @@
 {
   "updates": [
     {
+      "version": "0.1.66",
+      "date": "2026-12-31",
+      "items": [
+        { "kind": "fixed", "title": "Old replies stay quiet", "text": "I ignore late audio from replies I finished or you stopped." },
+        { "kind": "improved", "title": "A quieter companion", "text": "I still wave and nap on my own, but I do it quietly now." },
+        { "kind": "fixed", "title": "Easier feedback", "text": "I keep the feedback buttons still and give you more time to click them." },
+        { "kind": "fixed", "title": "Back to my pinned spot", "text": "I return to where you pinned me after I draw or use an app." },
+        { "kind": "fixed", "title": "Back to the capsule", "text": "In capsule mode, I put my cursor away when I finish working in an app." },
+        { "kind": "fixed", "title": "Fewer Discord repeats", "text": "I check for repeated drafts and ask before I press Enter to send in Discord." },
+        { "kind": "fixed", "title": "Local chats after a stop", "text": "I can keep chatting with more local models after you stop a reply or it fails." },
+        { "kind": "fixed", "title": "Replacing a Fish Audio key", "text": "When you paste a new key, I no longer use the result from checking your old one." },
+        { "kind": "improved", "title": "Fish Audio account messages", "text": "I tell you when to check your credit or account access instead of blaming your key." },
+        { "kind": "fixed", "title": "Stopping an agent", "text": "I ask the connection to cancel too and ignore any reply that comes back late." },
+        { "kind": "fixed", "title": "Safer scheduled tasks", "text": "I block scheduled agents from using connections for actions that need your approval." },
+        { "kind": "improved", "title": "Why I still ask", "text": "I explain when a connection marks an action as risky, even with Always allow on." }
+      ]
+    },
+    {
       "version": "0.1.65",
       "date": "2026-12-19",
       "items": [
@@ -518,13 +536,6 @@
       "date": "2026-11-08",
       "items": [
         { "kind": "fixed", "title": "Steps said once, not twice", "text": "Guided steps were sometimes read out twice. Now you hear each one once." }
-      ]
-    },
-    {
-      "version": "0.1.27",
-      "date": "2026-11-08",
-      "items": [
-        { "kind": "fixed", "title": "Updates download reliably", "text": "Updates failed when GitHub was slow. I added a backup route so they come through." }
       ]
     }
   ]

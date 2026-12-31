@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { createSpeaker } from '../speaker.mjs';
 
 const noop = () => {};
 const src = fs.readFileSync(new URL('../../../roamies/voice-out.js', import.meta.url), 'utf8');
@@ -95,5 +96,36 @@ for (const linux of [true, false]) {
   out.stop();
   assert.equal(out.played(), null);
   assert.ok(out.finished('replacement'));
+}
+for (const linux of [true, false]) {
+  const { out, at, starts } = player(linux);
+  at(0, 'stopped'); out.handle({ stop: true });
+  at(7200, 'stopped');
+  assert.equal(out.playing(), false, 'a late chunk cannot restart a stopped reply');
+  at(7201, 'ended'); out.handle({ id: 'ended', end: true });
+  assert.ok(out.playing(), 'end still lets scheduled audio play out');
+  at(7202, 'replaced'); at(7203, 'current');
+  at(7203, 'ended'); at(7203, 'replaced');
+  assert.equal(starts.length, 4, 'old chunks cannot interrupt the current reply');
+  assert.ok(out.speaking());
+}
+{ // Real speaker IDs, including more than 20 intervening replies and a sidecar restart.
+  const { out, at, starts } = player(true);
+  const speaker = () => {
+    const sp = createSpeaker({ emit: m => out.handle(m), FishVoiceImpl: class { open() {} abort() {} },
+      account: async () => ({ ok: false }), beatPhrases: [] });
+    sp.setKey('fake');
+    return sp;
+  };
+  const sp = speaker(), first = sp.start().id;
+  at(0, first);
+  for (let i = 1; i <= 30; i++) at(i, sp.start().id);
+  sp.stop();
+  at(7200, first);
+  assert.equal(starts.length, 31);
+  const fresh = speaker();
+  at(7201, fresh.start().id);
+  assert.equal(starts.length, 32);
+  fresh.stop();
 }
 console.log('voiceout tests: passed');

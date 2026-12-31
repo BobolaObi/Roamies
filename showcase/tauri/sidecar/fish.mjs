@@ -42,7 +42,9 @@ export const startRequest = (voice, rate = RATE) => ({
 export async function fishAccount(key, { fetchImpl = fetch, timeout = 6000 } = {}) {
   try {
     const r = await fetchImpl(`${FISH_API}/wallet/self/api-credit`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(timeout) });
-    if (r.status === 401 || r.status === 403) return { ok: false, reason: 'key' };
+    if (r.status === 402) return { ok: false, reason: 'credit' };
+    if (r.status === 403) return { ok: false, reason: 'access' };
+    if (r.status === 401) return { ok: false, reason: 'key' };
     if (!r.ok) return { ok: false, reason: 'network' };
     const j = await r.json().catch(() => ({}));
     const credit = Number.parseFloat(j.credit);

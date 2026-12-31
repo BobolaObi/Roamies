@@ -573,6 +573,34 @@ assert.match(agentSystem('maker', { dir: '/x', returns: 'answer' }), /report is 
   assert.ok(!c.sent.some((s) => s.id === 6), 'not answered for them');
   assert.equal(mgr.get(a.id).state, 'waiting');
   assert.equal(mgr.get(a.id).ask.question, 'mail: send_email {}');
+  const scheduled = await mgr.start({ type: 'researcher', title: 'Daily inbox', brief: 'Check mail.', scheduled: true });
+  const job = children.at(-1);
+  const call = (id, tool, server = 'mail') => ({ t: 'mcp', op: 'call', id, server, tool });
+  for (const m of [call(10, 'send_email'), call(11, 'update', 'other'), call(12, 'list_unread'), call(13, 'update')]) job.emit('message', m);
+  await new Promise(setImmediate);
+  for (const id of [10, 11]) assert.match(job.sent.find(s => s.id === id).value.error, /Scheduled runs/);
+  assert.deepEqual(ran.slice(1), [['list_unread', {}], ['update', {}]]);
+  mgr.stop(scheduled.id);
+  job.emit('close', 0);
+  const pending = Promise.withResolvers(), lookup = Promise.withResolvers();
+  let signal;
+  config.connections.tool = async (_, name) => name === 'slow' ? lookup.promise : {
+    execute: (_, ctx) => { signal = ctx.signal; return pending.promise; },
+  };
+  c.emit('message', call(14, 'waiting'));
+  c.emit('message', call(15, 'slow'));
+  await new Promise(setImmediate);
+  assert.equal(signal.aborted, false);
+  mgr.stop(a.id);
+  assert.equal(signal.aborted, true);
+  c.emit('message', call(16, 'late'));
+  lookup.resolve({ execute: () => ran.push('too late') });
+  pending.resolve('late reply');
+  await new Promise(setImmediate);
+  assert.equal(signal.aborted, true);
+  assert.equal(ran.length, 3);
+  assert.ok(!c.sent.some(s => s.id >= 14), 'no replies after stop, even before IPC disconnects');
+  c.emit('close', 0);
   // Without connections it has none.
   const none = createAgents({ fork, ui: () => {}, config: { ...config, connections: undefined }, root: path.join(home, 'Roamies'), userName: 'Ken', runner: '/x/agentrun.mjs', safety: { checkRead, checkWrite, checkOpen, checkLink }, home });
   await none.start({ type: 'researcher', title: 'Inbox two', brief: 'Check my mail.' });
