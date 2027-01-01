@@ -29,9 +29,10 @@ assert.equal(readSecs([{ kind: 'photo', query: 'black hole accretion disk image'
 const ink = readFileSync(new URL('../../../roamies/ink.js', import.meta.url), 'utf8');
 assert.match(ink, /if \(b\.read && !voiced\) \{\r?\n\s+await until_\(t0 \+ Math\.max\(dur, b\.read\), gen\);/, 'the overlay holds a written deep card for its read time');
 assert.match(ink, /now\(\) - held < 60 && G\.ptr && mine\(\)\.some/, 'and while the pointer rests on it, up to a minute');
-// The voice: drawings follow the audio actually played, and wait up to 8 s for a slow voice to start.
+// Allow late speech to join the drawing for up to 8 s, without blocking a silent first beat.
 assert.match(ink, /if \(\(V\.played\(\) - clock\.P\) \* cps\(\) >= chars\) return;/);
 assert.match(ink, /while \(now\(\) - t0 < 8\)/);
+assert.doesNotMatch(ink, /await voiceStart\(/);
 const vo = readFileSync(new URL('../../../roamies/voice-out.js', import.meta.url), 'utf8');
 assert.match(vo, /played\(\) \{/); assert.match(vo, /speaking\(\) \{ return id != null/);
 assert.match(String(result), /p3/, 'all three cards drawn');

@@ -161,7 +161,7 @@
           c.save(); c.globalAlpha = m.alpha; c.translate(m.dx, m.dy);
           if ((m.k ?? 1) !== 1) { c.translate(m.ox, m.oy); c.scale(m.k, m.k); c.translate(-m.ox, -m.oy); }
         }
-        try { m.draw(V, Lc, t); } catch (e) { console.error('ink', e); m.alive = false; }
+        try { m.draw(V, Lc, t); if (m.part && (!m.card || m.p >= 1)) m.painted = true; } catch (e) { console.error('ink', e); m.alive = false; }
         for (const c of [V, Lc]) c.restore();
       }
       for (const c of [V, Lc]) c.restore();
@@ -2036,19 +2036,22 @@
   // Spoken lines: the marks are released across the line from when its audio starts (voice-out.js learns how many
   // characters a second the voice says); text only, about 2.6 words a second.
   const cps = () => R.voiceOut?.cps?.() ?? 15;
-  // A slow connection can take several seconds to start the voice (#143): the drawing waits for it rather than running
-  // ahead. P: how much of the reply had played when the drawing's lines began.
+  // Start the first mark now; sync subsequent beats when speech starts (#143).
   async function voiceStart(clock) {
     const t0 = now();
-    while (now() - t0 < 8) { if (R.voiceOut?.playing()) { clock.P = R.voiceOut.played?.() ?? null; return now(); } await sleep(50); }
-    return now();
+    while (now() - t0 < 8) {
+      if (G.clock !== clock || G.gen !== clock.gen) return;
+      if (R.voiceOut?.playing()) { clock.P = R.voiceOut.played?.() ?? null; clock.T = now(); return; }
+      await sleep(50);
+    }
   }
   // Until the voice has said `chars` of the drawing's lines, by the audio that has actually played, so a voice that
   // stalls (chunks arriving late) holds the drawing too. With no voice going, the clock's estimate `t` instead.
   async function untilSaid(chars, clock, t, gen) {
     const V = R.voiceOut;
+    if (!chars) return;
     while (gen === G.gen) {
-      if (clock.P == null || !V?.speaking?.()) return until_(t, gen);
+      if (clock.P == null || !V?.speaking?.() || now() > t + 8) return until_(t, gen);
       if ((V.played() - clock.P) * cps() >= chars) return;
       await sleep(50);
     }
@@ -2069,8 +2072,12 @@
     if (SCREEN_MARKS[m.kind] && m.at && !onScreen(rectOf(m))) { console.warn('ink: off this screen', m.kind); return null; }
     return f(m, ctx);
   }
-  async function runBeat(b, e, clock, gen) {
+  const waitTarget = b => b.marks.find((q) => (q.kind === 'target' || q.kind === 'hover') && q.at) ?? b.marks.find((q) => q.at);
+  async function runBeat(b, e, clock, gen, started) {
+    const target = b.wait && waitTarget(b);
     const voiced = b.voiced && clock.T != null, chars = String(b.caption ?? '').length, said = clock.before;
+    if (voiced && said) await clock.ready;
+    if (gen !== G.gen) return;
     const est = voiced ? Math.max(now(), clock.T + said / cps()) : now();
     const dur = voiced ? Math.max(1.2, chars / cps()) : Math.max(1.6, String(b.caption ?? '').split(/\s+/).filter(Boolean).length / 2.6);
     clock.before += chars + 1;
@@ -2091,7 +2098,19 @@
       // Its own place stops counting as upcoming: its name goes right beside it.
       const own = m.at?.rect ? grow(rectOf(m), 4) : null;
       if (own) upcoming = upcoming.filter((r) => r.join() !== own.join());
-      try { made.push(await runMark(m, ctx)); } catch (err) { console.error('ink mark', m.kind, err); }
+      try {
+        made.push(await runMark(m, ctx));
+        if (m.part && started && (!target || m === target)) {
+          if (!partMarks(m.part).some(q => q.painted)) await frame();
+          if (gen !== G.gen) return;
+          if (!partMarks(m.part).some(q => q.painted)) throw new Error('No visible mark');
+          started(true);
+          started = null;
+        }
+      } catch (err) {
+        if (m.part && started && (!target || m === target)) throw err;
+        console.error('ink mark', m.kind, err);
+      }
       // Stopped while it was being made (a card waits for fonts or a photo first): it appeared after the clear, so it goes.
       if (gen !== G.gen) { if (m.part) fadeOut(marks.filter((q) => q.alive && q.part === m.part), 0.2); return; }
     }
@@ -2120,7 +2139,7 @@
   }
   // Waits for a click on (or hover over) the marked thing; the shell reports presses while armed (ink_wait).
   function waitFor(b, made, gen) {
-    const m = b.marks.find((q) => (q.kind === 'target' || q.kind === 'hover') && q.at) ?? b.marks.find((q) => q.at);
+    const m = waitTarget(b);
     const rect = grow(rectOf(m), 10), mark = made.find((q) => q?.parkAt);
     if (mark) { mark.waiting = true; park(mark.parkAt[2], mark.parkAt[0], mark.parkAt[1]); touch(); }
     return new Promise((resolve) => {
@@ -2135,22 +2154,22 @@
       if (b.wait === 'click') R.ink.invoke?.('ink_wait', { on: true });
     });
   }
-  async function runSeg(e, gen) {
-    R.ink.send?.({ type: 'draw_started', id: e.id, seg: e.seg });
+  async function runSeg(e, gen, started) {
     if (e.fade) for (const b of e.beats ?? []) for (const m of b.marks) if (m.part) drawnBy.set(m.part, e.id);
     if (e.deep) for (const b of e.beats ?? []) for (const m of b.marks) if (m.part) deepParts.add(m.part);
     if (e.win) winRect = locRect(e.win);
     if (e.busy?.length) busyRects = e.busy.map(locRect);
     for (const ed of e.edits ?? []) { if (gen !== G.gen) return; if (ed.do !== 'clear') { await take(); G.held = true; } await edit(ed); }
+    if (!(e.beats ?? []).some(b => b.marks.some(m => m.part))) started(true);
     const needsPen = (e.beats ?? []).some((b) => b.marks.some((m) => !PEN_FREE.has(m.kind)));
     if (needsPen) { await take(); G.held = true; }
     // One voice clock for a whole drawing (its beats arrive one at a time), started again after each click or hover,
     // when the next line is only spoken once its beat is sent.
     const voiced = (e.beats ?? []).some((b) => b.voiced);
     let clock = G.clock?.id === e.id ? G.clock : null;
-    if (!clock) { clock = G.clock = { id: e.id, T: null, P: null, before: 0 }; if (voiced) clock.T = await voiceStart(clock); }
-    else if (clock.T == null && voiced) clock.T = await voiceStart(clock);
-    for (const b of e.beats ?? []) { if (gen !== G.gen) return; await runBeat(b, e, clock, gen); }
+    if (!clock || clock.gen !== gen) clock = G.clock = { id: e.id, gen, T: null, P: null, before: 0 };
+    if (clock.T == null && voiced) { clock.T = now(); clock.ready = voiceStart(clock); }
+    for (const b of e.beats ?? []) { if (gen !== G.gen) return; await runBeat(b, e, clock, gen, started); }
   }
   async function pump() {
     if (G.playing) return;
@@ -2158,7 +2177,13 @@
     try {
       while (G.q.length) {
         const e = G.q.shift(), gen = G.gen;
-        try { await runSeg(e, gen); } catch (err) { console.error('ink', err); }
+        let sent = false;
+        const started = (ok) => {
+          if (sent || gen !== G.gen) return;
+          sent = true;
+          R.ink.send?.({ type: 'draw_started', id: e.id, seg: e.seg, ok });
+        };
+        try { await runSeg(e, gen, started); } catch (err) { started(false); console.error('ink', err); }
         if (gen !== G.gen) continue;
         if (e.last && e.fade) fadeLater(e.id, e.fade);
         if (e.last) R.ink.send?.({ type: 'draw_done', id: e.id });

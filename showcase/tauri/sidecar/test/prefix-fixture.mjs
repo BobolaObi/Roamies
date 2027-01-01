@@ -9,7 +9,7 @@ import { createTools } from '../tools.mjs';
 import { createAgents, holdAfterLaunch } from '../agents.mjs';
 import { createMcpTools } from '../mcp.mjs';
 import { leanTools } from '../lean.mjs';
-import { LITE_TOOLS, liteSystem } from '../lite.mjs';
+import { liteTools, liteSystem } from '../lite.mjs';
 import { EMOTES } from '../reply.mjs';
 import { VOICE_CUES } from '../speech.mjs';
 import { hasHands, platformLine } from '../platform.mjs';
@@ -36,7 +36,7 @@ const templates = [section('const LOOKS =', 'const VOICE_OK ='), section('const 
 export function fixture(mode, local = false) {
   const config = { look: 'classic', lite: mode.startsWith('lite'), replies: mode.endsWith('voice') ? 'voice' : 'text' };
   const { system, selected, withLive } = runInNewContext(templates, {
-    config, isUserRequest, tools, LITE_TOOLS, liteSystem, userName, EMOTES, VOICE_CUES, HANDS_OK, VOICE_OK: true, speech: { on: true }, tts: () => ({ local }),
+    config, isUserRequest, tools, liteTools, liteSystem, userName, EMOTES, VOICE_CUES, HANDS_OK, VOICE_OK: true, speech: { on: true }, tts: () => ({ local }),
     DEFAULT_VOICE: '', VERSION: '1.0.0', PANEL: 'the panel (click my menu bar icon)', PLATFORM: platformLine(process.platform, { macVersion: '15.5', arch: 'arm64' }),
     TZ: 'America/New_York', tzOffset: () => 'UTC-04:00', createHash, logLine: noop, livePrompt: (text) => ({ turn: `Front: ${text}`, setup: 'Voice: off', memory: 'No open commitments.' }),
   });

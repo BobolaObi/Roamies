@@ -78,7 +78,7 @@ const full = [
   ...(hands ? ['start_focus', 'stop_focus'] : []), 'about_roamies', 'send_agent', 'tell_agent', 'stop_agent', 'answer_agent', 'agent_report',
   'add_connection', 'remove_connection', 'connection_tools', 'use_connection', ...(linux ? ['desktop_snapshot'] : []),
 ];
-const lite = ['web_search', 'open', 'remember_commitment', 'update_commitment', 'forget_fact', 'show_list', 'snooze_reminder', 'list_commitments', 'about_roamies'];
+const lite = ['web_search', 'open', 'remember_commitment', 'update_commitment', 'forget_fact', 'show_list', 'snooze_reminder', 'list_commitments', 'about_roamies', 'draw'];
 // Optional: point PYTHON at an interpreter with tiktoken installed.
 function measure() {
   const inputs = modes.map(mode => { const { cold, repeated } = fixture(mode); return [cold, repeated]; });

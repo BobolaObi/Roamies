@@ -262,6 +262,8 @@ assert.equal(stopped.getMessages().at(-1).content[0].isError, true, 'the open to
   assert.ok(core.includes('read_file') && core.includes('web_search'));
   assert.ok(core.length <= 8);
   for (const name of ['list_jobs', 'draw', 'add_connection', 'send_agent']) assert.ok(!core.includes(name));
+  for await (const _ of agentEvents(search.prompt('Show me a diagram')));
+  assert.deepEqual(listed.filter(t => t._meta['anthropic/alwaysLoad'] && !core.includes(t.name)).map(t => t.name), ['draw']);
 }
 
 // A lookup can share a message with text. Keep the text and actual actions, not SDK bookkeeping.

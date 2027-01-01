@@ -2,6 +2,7 @@
 // controls and work them. Same commands, same JSON: one command per run, one JSON object on stdout, live progress as
 // "@"-prefixed JSON lines on stderr.
 //
+//   roamies-hands open                         open ROAMIES_OPEN, optionally in ROAMIES_OPEN_APP
 //   roamies-hands windows                      visible windows, front to back
 //   roamies-hands front                        the app, window title and (for a browser) address in front
 //   roamies-hands capture <out.jpg> front|app:<name>|window:<id>|screen [max] [thumb thumbMax]
@@ -84,7 +85,41 @@ fn main() {
 }
 
 #[cfg(windows)]
+fn open_target() -> ! {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let target = std::env::var("ROAMIES_OPEN").unwrap_or_default();
+    let app = std::env::var("ROAMIES_OPEN_APP").unwrap_or_default();
+    if target.is_empty() || target.contains('"') || app.contains('"') {
+        fail("Invalid launch target");
+    }
+    let file = HSTRING::from(if app.is_empty() { target.as_str() } else { app.as_str() });
+    let params = HSTRING::from(format!("\"{target}\""));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: if app.is_empty() { PCWSTR::null() } else { PCWSTR(params.as_ptr()) },
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // Shell extensions require an STA, unlike the UI Automation commands below.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if let Err(e) = ShellExecuteExW(&mut info) {
+            let missing = matches!(info.hInstApp.0 as usize, 2 | 3 | 31);
+            out(json!({ "ok": false, "missing": missing, "error": e.to_string() }));
+        }
+    }
+    out(json!({ "ok": true }))
+}
+
+#[cfg(windows)]
 fn windows_main(cmd: &str, args: &[String]) -> ! {
+    if cmd == "open" { open_target(); }
     use logic::{app_matches, whole_match};
     use win::{no_window, resolve, win_info, windows};
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -303,7 +338,10 @@ mod smoke {
             bad += usize::from(!ok);
         };
         let phrase = "Roamies smoke 4711 Grüße \u{1F600}";
-        let _ = Command::new("notepad.exe").spawn();
+        let launched = Command::new(std::env::current_exe().unwrap()).arg("open")
+            .env("ROAMIES_OPEN", "notepad.exe").env_remove("ROAMIES_OPEN_APP").output().unwrap();
+        let reply: Value = serde_json::from_slice(&launched.stdout).unwrap_or_default();
+        check("native open Notepad", reply["ok"] == true, reply.to_string());
         let is_notepad = |w: &Value| app_matches(w["app"].as_str().unwrap_or(""), "", "notepad") || w["title"].as_str().unwrap_or("").contains("Notepad");
         let Some(win) = wait_window(is_notepad) else {
             println!("FAIL windows lists Notepad ({})", hands(&["windows"]));

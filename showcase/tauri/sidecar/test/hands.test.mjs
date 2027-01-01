@@ -210,6 +210,7 @@ assert.match(opened, /no app called "NoSuchAppRoamiesTest"/, 'treated as a link 
     ui: (m) => {
       if (m.e?.type?.startsWith('ink_')) other.push(m.e);
       if (m.e?.type !== 'draw') return;
+      if (m.e.id === 'failed-step' && m.e.seg === 1) return made.ink.started(m.e.id, m.e.seg, false);
       sent.push({ ...m.e, lookups: calls().filter((c) => c[0] === 'find-text').map((c) => c[2]) });
       setImmediate(() => {
         made.ink.started(m.e.id, m.e.seg);
@@ -344,6 +345,10 @@ assert.match(opened, /no app called "NoSuchAppRoamiesTest"/, 'treated as a link 
   assert.equal(cleared.parts.length, 1, 'only the cancelled drawing goes');
   assert.match(made.ink.describe(), /note “atom”.*note “timeline”/, 'the kept cards stay');
   assert.doesNotMatch(made.ink.describe(), /Scale/);
+  made.nextTurn();
+  const failed = draw.execute({ beats: [step('First.', 'Format'), step('Next.', 'High')] }, { toolCallId: 'failed-step', signal: AbortSignal.timeout(5000) });
+  await assert.rejects(failed, /couldn't be displayed/, 'a later failed target never starts a click wait');
+  assert.doesNotMatch(made.ink.describe(), /High/);
   console.log('draw tool tests: passed');
 }
 

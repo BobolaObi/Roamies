@@ -7,10 +7,10 @@
 import { CONFIG_PATH, DATA_DIR, ROAMIES_DIR } from './datadir.mjs';
 import { ApiChat, chatHistory, LOAD_TOOLS } from './chat.mjs';
 import { updateModelPicks } from './models.mjs';
-import { ClaudeCodeAgent, claudeCodeInstaller, closeSpare } from './claudecode.mjs';
+import { ClaudeCodeAgent, claudeCodeInstaller, closeSpare, canReplayTools } from './claudecode.mjs';
 import { SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, isYes, redactArgs } from './safety.mjs';
 import { agentsRoot, createAgents, holdAfterLaunch, newsDesk, wantsAgent } from './agents.mjs';
-import { agentEvents, stallWatch } from './agentstream.mjs';
+import { promptEvents, stallWatch, stallMs } from './agentstream.mjs';
 import { CATALOG_PROVIDERS, createCatalogs } from './catalogs.mjs';
 import {
   AUTH_PROVIDERS, AuthStorage, CHATGPT_USAGE_URL, OPENAI_CHATGPT_KEY, apiKeyStorageKeys, claudeCodeEnv, dualAuthProvider, ensureClaudeCodeBinary, getAuthStorageKeys, getContextWindow, getDefaultModel, getModel,
@@ -44,7 +44,7 @@ import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain,
 import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, listenWait, listensAfter } from './speech.mjs';
 import { LIVE_IDLE, LIVE_WAIT, liveLine, saysGoodbye, wantsLive } from './live.mjs';
 import { createSpeaker, voiceProblemText, voiceWhy } from './speaker.mjs';
-import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
+import { LITE_BUDGET, liteTools, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
 import { DELEGATE_MODES, SUBAGENTS, activeCrew, crewText, delegateNote, findSubagent } from './subagents.mjs';
 import { JOB_KINDS, findModelByName, findModelMention, hybridOn, isChitchat, jobKinds, kindOfTool, parseSpec, pickHeavy, userDefault } from './route.mjs';
@@ -1051,7 +1051,7 @@ function makeAgent(cc) {
     model: config.model,
     system: system(),
     priorMessages: prior,
-    tools: config.lite ? tools.filter((t) => LITE_TOOLS.has(t.name)) : tools,
+    tools: config.lite ? liteTools(tools) : tools,
     maxTurns: config.lite ? LITE_TURNS : 24,
     transformContext: (msgs, o) => {
       const fitted = fitContext(chatHistory(msgs), { budgetTokens: requestBudget(), force: o?.force });
@@ -1562,7 +1562,6 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   if (!intro && !text.startsWith('(')) activity.asked(text);
   menu();
   controller = new AbortController();
-  agent.setSignal(controller.signal);
   // "Send an agent to…": the agents' corner hatches one instead of the thought cloud while the brief is written.
   const agentish = !intro && !news && wantsAgent(text);
   turnImage = image;
@@ -1643,9 +1642,14 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     };
     const ctl = controller;
     const lookups = new Set();
-    watch = stallWatch(STALL_MS, () => { stalled = true; logLine('stalled', { turn, ms: Date.now() - use.t }); ctl.abort(); });
-    for await (const e of agentEvents(agent.prompt(content))) {
+    watch = stallWatch(stallMs(config.provider), () => { stalled = true; logLine('stalled', { turn, ms: Date.now() - use.t }); ctl.abort(); });
+    for await (const e of promptEvents(agent, content, ctl.signal, turnWords)) {
       watch.event(e);
+      if (e.type === 'retry') {
+        logLine('retry', { turn, reason: e.reason, attempt: e.attempt, delayMs: e.delayMs });
+        if (e.delayMs) voice?.beat();
+        continue;
+      }
       // Lookup turns count toward usage but aren't desktop actions or examples to learn from.
       if (e.type === 'tool_call_start' && e.name === LOAD_TOOLS) { lookups.add(e.toolCallId); continue; }
       if (e.type === 'tool_call_end' && lookups.delete(e.toolCallId)) continue;
@@ -1730,6 +1734,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     logLine('request_done', { turn, ms: Date.now() - use.t, calls: use.calls, tools: use.tools, in: use.in, cacheRead: use.cacheRead, cacheWrite: use.cacheWrite, out: use.out });
   } catch (err) {
     lastFailed = true;
+    const safeToReplay = canReplayTools(toolNames.values());
+    trail.end();
     hatchOff();
     if (controller.signal.aborted) voice?.abort(); else { spoken?.flush(); voice?.end(); }
     // A usage limit: note when it resets, and carry the request on with the next model that's free. The next model
@@ -1739,7 +1745,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       // A model that's gone from the account is skipped on its own; anything else takes its whole platform out for a while.
       limits.mark(lim.kind === 'missing' ? `${config.provider}:${config.model}` : config.provider, lim.until, lim.kind);
       logLine('limit', { provider: config.provider, model: config.model, kind: lim.kind, until: lim.until });
-      if (retryCount < 2 && firstFree(chainOrder(), limits).pick) {
+      if (safeToReplay && retryCount < 2 && firstFree(chainOrder(), limits).pick) {
         // The backup says how to give Roamies more of ChatGPT, since the error that would have isn't shown.
         const fix = explain('reply', err).where === 'chatgpt' ? chatGPTUsageHelp() : '';
         retryNext = { text, image, note, byVoice, listenAfter, news, info: { text, from: modelName(config.model), untilText: untilWords(lim.until), kind: lim.kind, count: retryCount + 1, fix } };
@@ -1782,8 +1788,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     enqueue(r.text, { image: r.image, note: r.note, byVoice: r.byVoice, listenAfter: r.listenAfter, news: r.news });
   }
 }
-const STALL_MS = 120_000;
-const stallMessage = () => `${PROVIDER_LABELS[config.provider] ?? 'The AI'} stopped answering for two minutes, so I gave up on that one. Ask me again?`;
+const stallMessage = () => `${PROVIDER_LABELS[config.provider] ?? 'The AI'} didn't respond for ${stallMs(config.provider) / 1000} seconds. Try again or switch models.`;
 
 // ---------- asking the user (input bubble in the overlay) ----------
 let askSeq = 0;
@@ -2838,7 +2843,7 @@ async function onMenu(id, via) {
   else if (id === 'sound') { config.sound = !config.sound; saveConfig(); ui({ kind: 'sound', on: config.sound }); voiceConfig(); menu(); }
   else if (id === 'lite') {
     config.lite = !config.lite; saveConfig(); agentStale = true; menu();
-    say(config.lite ? 'Lite mode on. I\'ll stick to talking, your list, opening things and web search.' : 'Lite mode off. Everything\'s back on.', 'happy');
+    say(config.lite ? 'Lite mode on. I\'ll stick to talking, your list, opening things, web search and simple diagrams.' : 'Lite mode off. Everything\'s back on.', 'happy');
   }
   else if (id === 'notch_off' || id === 'notch_drop' || (id === 'notch_spread' && notchScreen)) { config.notch = id.slice(6); saveConfig(); notchUi(); voiceConfig(); menu(); }
   else if (id === 'actions') {
@@ -3142,7 +3147,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'show_list') showList({ seconds: 20, toggle: true });
   else if (m.type === 'list_all') openPanel('memory', 'commits'); // the reminders card's "+N more"
   // The overlay's drawing: a segment started, a wait for a click or hover ended, a card was closed, a button clicked.
-  else if (m.type === 'draw_started') { ink.started(String(m.id), m.seg | 0); if (String(m.id) === showcase?.id) ob({ kind: 'showcase', phase: 'beat', beat: m.seg | 0 }); }
+  else if (m.type === 'draw_started') { ink.started(String(m.id), m.seg | 0, m.ok !== false); if (m.ok !== false && String(m.id) === showcase?.id) ob({ kind: 'showcase', phase: 'beat', beat: m.seg | 0 }); }
   else if (m.type === 'draw_done') { if (String(m.id) === showcase?.id) showcaseDrawn(); }
   else if (m.type === 'draw_wait_done') ink.waitDone(String(m.id), m.beat | 0, String(m.result));
   else if (m.type === 'ink_closed') ink.closed(m.part);

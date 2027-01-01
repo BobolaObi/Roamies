@@ -52,8 +52,31 @@ export async function searchText(pattern, dir, runner = run) {
 // failure says "Unable to find application", as macOS's open does.
 // Start-Process only finds programs on PATH or in App Paths; Store apps and per-user installs (Spotify, Roblox, #81)
 // are found by their Start menu name and started through shell:AppsFolder.
-const WIN_OPEN = "try { if ($env:ROAMIES_OPEN_APP) { Start-Process -FilePath $env:ROAMIES_OPEN_APP -ArgumentList ('\"' + $env:ROAMIES_OPEN + '\"') -ErrorAction Stop } else { Start-Process -FilePath $env:ROAMIES_OPEN -ErrorAction Stop } } catch { $e = $_; $n = $env:ROAMIES_OPEN; $a = $null; if (-not $env:ROAMIES_OPEN_APP -and $n -notmatch '[\\\\/:]') { $w = [WildcardPattern]::Escape($n); $all = @(Get-StartApps -ErrorAction SilentlyContinue); $a = $all | Where-Object { $_.Name -eq $n } | Select-Object -First 1; if (-not $a) { $a = $all | Where-Object { $_.Name -like ($w + '*') } | Select-Object -First 1 }; if (-not $a) { $a = $all | Where-Object { $_.Name -like ('*' + $w + '*') } | Select-Object -First 1 } }; if ($a) { Start-Process -FilePath ('shell:AppsFolder\\' + $a.AppID) } else { [Console]::Error.WriteLine('Unable to find application: ' + $e.Exception.Message); exit 1 } }";
-export const winOpen = (target, app = '') => run('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_OPEN], { env: { ...process.env, ROAMIES_OPEN: target, ROAMIES_OPEN_APP: app } });
+const WIN_OPEN = "try { if ($env:ROAMIES_OPEN_APP) { Start-Process -FilePath $env:ROAMIES_OPEN_APP -ArgumentList ('\"' + $env:ROAMIES_OPEN + '\"') -ErrorAction Stop } else { Start-Process -FilePath $env:ROAMIES_OPEN -ErrorAction Stop } } catch { $e = $_; $n = $env:ROAMIES_OPEN; $a = $null; if (-not $env:ROAMIES_OPEN_APP -and $n -notmatch '[\\\\/:]') { $w = [System.Management.Automation.WildcardPattern]::Escape($n); $all = @(Get-StartApps -ErrorAction SilentlyContinue); $a = $all | Where-Object { $_.Name -eq $n } | Select-Object -First 1; if (-not $a) { $a = $all | Where-Object { $_.Name -like ($w + '*') } | Select-Object -First 1 }; if (-not $a) { $a = $all | Where-Object { $_.Name -like ('*' + $w + '*') } | Select-Object -First 1 } }; if ($a) { Start-Process -FilePath ('shell:AppsFolder\\' + $a.AppID) } else { [Console]::Error.WriteLine('Unable to find application: ' + $e.Exception.Message); exit 1 } }";
+const winBrowser = (name) => {
+  if (/^(google chrome|chrome)$/i.test(name)) return 'chrome.exe';
+  if (/^(microsoft edge|edge|msedge)$/i.test(name)) return 'msedge.exe';
+  if (/^brave browser$/i.test(name)) return 'brave.exe';
+  return name;
+};
+export async function winOpen(target, app = '') {
+  const env = { ...process.env, ROAMIES_OPEN: target, ROAMIES_OPEN_APP: winBrowser(app) };
+  if (HANDS && !HANDS.endsWith('.mjs')) {
+    const r = await run(HANDS, ['open'], { env, timeout: 8000 });
+    if (r.err && r.err.code !== 'ENOENT') return r;
+    if (!r.err) {
+      let result;
+      try { result = JSON.parse(r.stdout); } catch { /* an uncertain launch must not be repeated */ }
+      if (result?.ok) return r;
+      if (!result?.missing || app || /[\\/:]/.test(target)) {
+        const stderr = result?.missing ? 'Unable to find application' : result?.error || 'No response from the Windows launcher.';
+        return { err: new Error(stderr), stderr, stdout: '' };
+      }
+    }
+  }
+  // Start-menu-only names and installations missing the native helper.
+  return run('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_OPEN], { env, timeout: 8000 });
+}
 // run_command's shell. Windows: cmd /d /s /c "…" passed as is (what Node's shell: true does); handed over as a plain
 // argument, Node escaped its quotes as \" which cmd doesn't read, so any command with quotes in it broke.
 export const shellFor = (command, platform = process.platform, env = process.env) => (platform === 'win32'
@@ -242,13 +265,15 @@ export const imageBlock = async (file, mediaType) => {
 // deps: what the tools need from the app (settings, overlay, input bubble, menu). State lives per instance.
 const BROWSERS = /^(browser|safari|google chrome|chrome|arc|firefox|microsoft edge|edge|brave browser|brave|opera|vivaldi)$/i;
 const ADDRESS = /^(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?$/i;
+const webAddress = (s) => ADDRESS.test(s) && !/^[^/:?#]+\.(?:app|exe|desktop)$/i.test(s);
+const TAB_STEPS = ['tab', 'workspace', 'open_tab', 'close_tab', 'move_tab', 'workspace_create', 'workspace_rename'];
 /** The web address an act_in_app call only types into a browser's address bar (then Return, then maybe a wait), or null. */
 export function typedAddress(target, steps) {
   if (!BROWSERS.test(String(target).trim())) return null;
   const i = steps.findIndex((s) => s.do === 'type');
-  if (i < 0 || !ADDRESS.test(String(steps[i].text ?? '').trim()) || /\.app$/i.test(steps[i].text)) return null;
+  if (i < 0 || !webAddress(String(steps[i].text ?? '').trim())) return null;
   const bar = /address|search field|smart search|url|location|new tab|omnibox/i;
-  const before = steps.slice(0, i).every((s) => (s.do === 'key' && /^(cmd|command)\+(l|t)$/i.test(String(s.key).replace(/\s/g, ''))) || (s.do === 'click_text' && bar.test(s.text ?? '')));
+  const before = steps.slice(0, i).every((s) => (s.do === 'key' && /^(cmd|command|ctrl|control)\+(l|t)$/i.test(String(s.key).replace(/\s/g, ''))) || (s.do === 'click_text' && bar.test(s.text ?? '')));
   const ret = steps[i + 1]?.do === 'key' && /^(return|enter)$/i.test(String(steps[i + 1].key).trim());
   const after = steps.slice(i + 2).every((s) => s.do === 'wait');
   return before && ret && after ? String(steps[i].text).trim() : null;
@@ -626,7 +651,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     ink.watch.unref?.();
   }
   // Steps that change what a window shows: the agent doing one is the screen changing under a drawing.
-  const CHANGING = new Set(['click', 'click_text', 'press_button', 'key', 'click_at', 'choose', 'hover', 'tab', 'workspace', 'open_tab', 'close_tab', 'move_tab', 'workspace_create', 'workspace_rename']);
+  const CHANGING = new Set(['click', 'click_text', 'press_button', 'key', 'click_at', 'choose', 'hover', ...TAB_STEPS]);
   const agentChangesScreen = () => { if (windowBound() && !ink.active) screenChanged('agent'); };
   const toClipboard = (text) => copyText(text, askShell);
   // How each kind of place is found. retry: just after a click, when a menu or dialog may still be opening.
@@ -789,7 +814,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     const stopped = () => { if (ctx?.signal?.aborted) cancelInk(); return 'Stopped.'; };
     // Where there's room for cards: the screen minus the front window; and what's on it, so names avoid covering words.
     const hasCards = beats.some((b) => b.marks.some((m) => CARDS.includes(m.kind)));
-    const win = hasCards && CAN_RUN ? (await hands('locate', 'front').catch(() => null))?.window?.bounds ?? null : null;
+    const win = hasCards ? (await frontWin())?.rect ?? null : null;
     const busy = lastRead?.turn === turn ? lastRead.controls.filter((c) => !c.offscreen && c.bounds).slice(0, 300).map((c) => c.bounds) : [];
     ink.active++;
     // Lookups are shared until a click or hover (then the screen may have changed, and words are retried a moment).
@@ -825,14 +850,19 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         // A deep card is closed by the next one, so each but the last says how long its words take to read (#143).
         const out = seg.map((b, j) => ({ ...b, n: sg.from + j + 1, caption: plain(b.say), voiced: !!speak(b.say), ...(args.deep && sg.from + j + 1 < beats.length ? { read: readSecs(b.marks) } : {}) }));
         said.push(...out.map((b) => b.caption));
-        ui({ kind: 'agent', e: { type: 'draw', id, seg: k, beats: out, edits: k ? [] : edits, last: k === segs.length - 1, win, busy: k ? [] : busy, ...(opts.fade ? { fade: opts.fade } : {}), ...(args.deep ? { deep: true } : {}) } });
-        // The first beat must show; later ones queue behind it on the overlay without holding this up.
-        if (!k) {
-          const started = await inkWait(`${id}:start:0`, 15_000, ctx?.signal);
-          if (started === 'stopped') return stopped();
-          if (started === 'timeout') throw new Error("The drawing didn't show (the overlay isn't responding).");
-        }
+        // Queued explanations can play ahead, but a click or hover needs its own visible target.
         const w = out.at(-1)?.wait;
+        const paint = (!k || w) && inkWait(`${id}:start:${k}`, 15_000, ctx?.signal);
+        ui({ kind: 'agent', e: { type: 'draw', id, seg: k, beats: out, edits: k ? [] : edits, last: k === segs.length - 1, win, busy: k ? [] : busy, ...(opts.fade ? { fade: opts.fade } : {}), ...(args.deep ? { deep: true } : {}) } });
+        if (paint) {
+          const started = await paint;
+          if (started === 'stopped') return stopped();
+          if (started !== 'started') {
+            for (const p of ids) inkEvents.closed(p);
+            ui({ kind: 'agent', e: { type: 'ink_clear', screen: true, stop: true, parts: ids } });
+            throw new Error(started === 'timeout' ? "The drawing didn't show (the overlay isn't responding)." : "The drawing couldn't be displayed. Try a simpler drawing.");
+          }
+        }
         if (!w) continue;
         const n = out.at(-1).n, r = await inkWait(`${id}:wait:${n}`, w === 'click' ? 120_000 : 60_000, ctx?.signal);
         if (r === 'stopped') return stopped();
@@ -856,7 +886,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   }
   // From the overlay: a segment started drawing, a wait ended, a card was closed, a button was clicked.
   const inkEvents = {
-    started: (id, seg) => ink.waits.get(`${id}:start:${seg}`)?.('started'),
+    started: (id, seg, ok = true) => ink.waits.get(`${id}:start:${seg}`)?.(ok ? 'started' : 'failed'),
     waitDone: (id, beat, result) => ink.waits.get(`${id}:wait:${beat}`)?.(['clicked', 'hovered', 'skipped'].includes(result) ? result : 'skipped'),
     closed: (part) => { parts.remove(String(part)); buttons.delete(String(part)); lists.drop(String(part)); loose.delete(String(part)); pinned.delete(String(part)); },
     pinned: (part, on) => { if (!on) pinned.delete(String(part)); else if (parts.has(String(part))) pinned.add(String(part)); },
@@ -982,7 +1012,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       },
       {
         name: 'act_in_app',
-        description: "Batch a whole app task as ordered steps. {do:'click_text', text}: visible words, no read_window. {do:'fill', field, text}: label, placeholder or id; replaces and verifies (never click label then type). {do:'choose', field, option}: dropdown, menu, search box or picker; never scroll options. {do:'hover', text, near} (or id or x,y) rests the pointer to show hidden controls; click_text them in this call. {do:'scroll', direction, amount, text or id}: only for lazy loading; to_end:true until feed stops. Existing content needs no scrolling for click_text, fill or draw. Other do values and fields: click (id), key (key: return/tab/escape), type (text, only in focused field), click_at (x,y screenshot pixels, last resort), wait (seconds). Browser: tab (text, workspace + index or control id; not sidebar), workspace (name; reports active tab), open_tab (url, workspace), close_tab (text|url|index, workspace), move_tab (same plus to; reopens there), workspace_create (name), workspace_rename (workspace, name). near: distinguish duplicates by nearby author or words. Dates: fill in page format; if calendar opens choose month and year then click_text day. Use open for URLs, never address bar; open site search URL (youtube.com/results?search_query=…) unless asked to use its box (then fill it and press return). Verify from result (fresh ids and values), not read_window. All items: to_end if lazy, one read_window, one batch with near; never survey by scrolling/screenshots. Never pay, send or delete unless asked for exactly that; pointing isn't clicking. Requested delete/pay/send/sign-out clicks prompt for approval themselves; call directly.",
+        description: `Batch a whole app task as ordered steps. {do:'click_text', text}: visible words, no read_window. {do:'fill', field, text}: label, placeholder or id; replaces and verifies (never click label then type). {do:'choose', field, option}: dropdown, menu, search box or picker; never scroll options. {do:'hover', text, near} (or id or x,y) rests the pointer to show hidden controls; click_text them in this call. {do:'scroll', direction, amount, text or id}: only for lazy loading; to_end:true until feed stops. Existing content needs no scrolling for click_text, fill or draw. Other do values and fields: click (id), key (key: return/tab/escape), type (text, only in focused field), click_at (x,y screenshot pixels, last resort), wait (seconds). ${process.platform === 'linux' ? 'Browser: tab (text, workspace + index or control id; not sidebar), workspace (name; reports active tab), open_tab (url, workspace), close_tab (text|url|index, workspace), move_tab (same plus to; reopens there), workspace_create (name), workspace_rename (workspace, name).' : 'Browser: open_tab (url) alone, or key cmd+t for a blank tab; select visible tabs by click_text.'} near: distinguish duplicates by nearby author or words. Dates: fill in page format; if calendar opens choose month and year then click_text day. Use open for URLs, never address bar; open site search URL (youtube.com/results?search_query=…) unless asked to use its box (then fill it and press return). Verify from result (fresh ids and values), not read_window. All items: to_end if lazy, one read_window, one batch with near; never survey by scrolling/screenshots. Never pay, send or delete unless asked for exactly that; pointing isn't clicking. Requested delete/pay/send/sign-out clicks prompt for approval themselves; call directly.`,
         parameters: z.object({
           target: z.string().optional(),
           // Steps sent as JSON text (or near-JSON, #240), or one step on its own, as some free models do (#159), are read
@@ -990,7 +1020,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           steps: z.preprocess((v) => { const x = unjson(v); return x && typeof x === 'object' && !Array.isArray(x) ? [x] : x; }, z.array(z.object({
             // read_window and take_screenshot aren't steps (the result already shows the window), but models put them
             // in anyway; they're dropped instead of failing the whole call.
-            do: z.enum(['click_text', 'fill', 'choose', 'scroll', 'set', 'focus', 'click', 'type', 'key', 'click_at', 'hover', 'wait', 'tab', 'workspace', 'open_tab', 'close_tab', 'move_tab', 'workspace_create', 'workspace_rename', 'read_window', 'take_screenshot', 'screenshot']),
+            do: z.enum(['click_text', 'fill', 'choose', 'scroll', 'set', 'focus', 'click', 'type', 'key', 'click_at', 'hover', 'wait', ...(process.platform === 'linux' ? TAB_STEPS : ['open_tab']), 'read_window', 'take_screenshot', 'screenshot']),
             id: z.number().int().optional(), field: z.string().optional(), text: z.string().optional(), option: z.string().optional(), near: z.string().optional(),
             key: z.string().optional(), direction: z.enum(['down', 'up', 'left', 'right']).optional(), amount: z.number().int().optional(), to_end: z.boolean().optional(),
             x: z.number().optional(), y: z.number().optional(), seconds: z.number().optional(),
@@ -1004,6 +1034,17 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           // Only reading steps (models sometimes send read_window here): read the window instead of failing the call.
           if (!steps.length) return readWindow(asked);
           if (!allowActions()) throw new Error(actionsOff);
+          if (process.platform !== 'linux' && steps.some(s => s.do === 'open_tab')) {
+            if (!steps.every(s => s.do === 'open_tab' && !s.workspace && webAddress(String(s.url ?? '').trim()))) throw new Error('Use open_tab with a web address, separate from other steps and without a workspace.');
+            const app = /^(front|browser)$/i.test(asked) ? undefined : asked;
+            if (app && !BROWSERS.test(app)) throw new Error('Choose a browser or use open for a URL.');
+            const opened = [];
+            for (const s of steps) {
+              ctx?.signal?.throwIfAborted();
+              opened.push(await tools.find(t => t.name === 'open').execute({ target: s.url, app }));
+            }
+            return opened.join('\n');
+          }
           if (steps.some((s) => CHANGING.has(s.do))) agentChangesScreen();
           // "Type a web address into the browser's bar and press Return" is just opening a link: do that directly
           // (instant, and nothing can land in the wrong field) instead of clicking the bar and typing.
@@ -1195,13 +1236,13 @@ Clears on dismissal, window change or next drawing. keep: true adds to existing 
     })),
     createWebFetchTool(undefined, { guardUrl: guardFetch }),
     {
-      name: 'open', description: 'Open URL, path (file or folder) or app name. Links use default browser unless app specified (e.g. Safari).',
+      name: 'open', description: 'Open URL, path (file or folder) or app name. Use for new tabs with URLs. Links use default browser unless app specified.',
       parameters: z.object({ target: z.string(), app: z.string().optional() }),
       execute: async ({ target, app }) => {
         let t = String(target).trim();
         // A bare web address ("example.com", "www.bbc.co.uk/news") is a link, not an app name: it used to fail as
-        // "Unable to find application named example.com" and cost a retry. App bundles ("Notes.app") stay apps.
-        if (/^(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?$/i.test(t) && !/\.app$/i.test(t)) t = `https://${t}`;
+        // "Unable to find application named example.com" and cost a retry. App names (Notes.app, chrome.exe) stay apps.
+        if (webAddress(t) && !/^https?:/i.test(t)) t = `https://${t}`;
         // A file:// link is a file on this computer: opened as its path, with the same checks as any path (#159).
         if (/^file:\/\//i.test(t)) { try { t = fileURLToPath(t); } catch { /* not a local file link: checkOpen refuses it */ } }
         const isFile = /^[~/.]/.test(t) && await fs.stat(expand(t)).then((s) => s.isFile() && (s.mode & 0o111) !== 0, () => false);

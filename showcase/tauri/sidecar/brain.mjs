@@ -5,7 +5,7 @@ import { Agent } from '@kenkaiiii/gg-agent';
 import { REDACTION_MARKER, environmentSecrets, redactText } from '@kenkaiiii/gg-ai';
 import { getLowestThinkingLevel, getModel, getSummaryModel } from '@kenkaiiii/gg-core';
 import { ClaudeCodeAgent } from './claudecode.mjs';
-import { agentEvents } from './agentstream.mjs';
+import { promptEvents } from './agentstream.mjs';
 
 const TIMEOUT_MS = 120_000;
 const TIER = { low: 0, medium: 1, high: 2 };
@@ -38,7 +38,7 @@ async function once({ system, text, provider, model, cc, credsFor, cwd, signal, 
       baseUrl: (await credsFor(model).catch(() => null))?.baseUrl,
     });
   let out = '';
-  for await (const e of agentEvents(agent.prompt(text))) {
+  for await (const e of promptEvents(agent, text, signal)) {
     if (e.type === 'text_delta') out += e.text;
     else if (e.type === 'error') throw e.error;
   }

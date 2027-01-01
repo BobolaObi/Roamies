@@ -9,7 +9,7 @@ import { pointScale, registerRuntimeModels } from '@kenkaiiii/gg-core';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { ClaudeCodeAgent } from './claudecode.mjs';
-import { agentEvents } from './agentstream.mjs';
+import { promptEvents } from './agentstream.mjs';
 import { createTools } from './tools.mjs';
 import { leanTools } from './lean.mjs';
 import { agentSystem, checkFinish, toolsFor } from './agents.mjs';
@@ -151,7 +151,7 @@ async function run({ agent: a, model: md, content }) {
   let lastTick = 0, outOfTurns = false;
   const tick = () => { const n = Date.now(); if (n - lastTick > 5000) { lastTick = n; send({ t: 'tick' }); } };
   const once = async (input) => {
-    for await (const e of agentEvents(agent.prompt(input))) {
+    for await (const e of promptEvents(agent, input, ctl.signal)) {
       if (e.type === 'text_delta' || e.type === 'thinking_delta' || e.type === 'toolcall_delta') tick();
       else if (e.type === 'tool_call_start') send({ t: 'tool', name: e.name });
       else if (e.type === 'tool_call_end') tick();

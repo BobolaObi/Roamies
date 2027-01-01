@@ -1,6 +1,16 @@
 {
   "updates": [
     {
+      "version": "0.1.67",
+      "date": "2027-01-01",
+      "items": [
+        { "kind": "improved", "title": "Faster app and tab opening", "text": "I launch apps directly on Windows and open web links without typing in the address bar." },
+        { "kind": "fixed", "title": "Drawings that show up", "text": "I start drawing right away and check that the target appears before I wait for a click." },
+        { "kind": "new", "title": "Diagrams in Lite mode", "text": "I can draw flowcharts and bar charts in Lite mode, too." },
+        { "kind": "improved", "title": "Shorter waits for replies", "text": "I stop waiting sooner when a model goes quiet, even during a longer task." }
+      ]
+    },
+    {
       "version": "0.1.66",
       "date": "2026-12-31",
       "items": [
@@ -529,13 +539,6 @@
         { "kind": "improved", "title": "Bounces back from crashes", "text": "If Roamies' brain crashes, it restarts by itself now." },
         { "kind": "improved", "title": "Trusted Mac install", "text": "The Mac download is notarized by Apple now, so it opens cleanly. Needs macOS 13.5+." },
         { "kind": "new", "title": "Privacy notice", "text": "I wrote down exactly what Roamies does with your data. Short version: I collect nothing." }
-      ]
-    },
-    {
-      "version": "0.1.28",
-      "date": "2026-11-08",
-      "items": [
-        { "kind": "fixed", "title": "Steps said once, not twice", "text": "Guided steps were sometimes read out twice. Now you hear each one once." }
       ]
     }
   ]

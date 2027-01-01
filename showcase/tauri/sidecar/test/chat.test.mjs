@@ -5,7 +5,7 @@ import { providerRegistry, resolveToolSchema, StreamResult } from '@kenkaiiii/gg
 import { ApiChat, chatHistory, LOAD_TOOLS, CHAT_TOOLS } from '../chat.mjs';
 import { agentEvents } from '../agentstream.mjs';
 import { fitContext, forDisk, forProvider } from '../store.mjs';
-import { LITE_TOOLS } from '../lite.mjs';
+import { LITE_TOOLS, liteTools } from '../lite.mjs';
 import { tools } from './prefix-fixture.mjs';
 import { conversation } from './efficiency.mjs';
 
@@ -27,7 +27,7 @@ jobs.execute = async () => { ran++; return report; };
 function create(provider, lite = false, budget = 120000) {
   const live = conversation(() => 'Current commitments');
   const agent = runInNewContext(`let agent,controller,agentRoute,credsBaseUrl; ${make}; makeAgent(null); agent`, {
-    ApiChat, chatHistory, LITE_TOOLS, LITE_TURNS: 6, fitContext, forProvider, AbortController, tools: all,
+    ApiChat, chatHistory, liteTools, LITE_TURNS: 6, fitContext, forProvider, AbortController, tools: all,
     config: { model: 'fixture', provider, lite }, session: { id: 'fixture', messages: previous },
     system: () => 'Test', getModel: () => ({}), routed: null, thinkingFor: () => undefined,
     requestBudget: () => budget, withLive: live.withLive, lastFactIds: [], touchFacts() {},
@@ -93,7 +93,9 @@ for (const provider of ['openai', 'gemini', 'deepseek', 'local', 'anthropic']) {
     assert.match(next.messages.at(-1).content, /Front: Calendar[^]*Current commitments/);
     assert.deepEqual(forDisk(agent.getMessages()).slice(0, saved.length), saved);
     await ask(create(provider, true).agent, 'Lite?');
-    assert.deepEqual(requests[4].tools, all.filter(t => LITE_TOOLS.has(t.name)));
+    assert.deepEqual(requests[4].tools.slice(0, -1), all.filter(t => LITE_TOOLS.has(t.name)));
+    assert.equal(requests[4].tools.at(-1).name, 'draw');
+    assert.ok(resolveToolSchema(requests[4].tools.at(-1)).properties.labels);
     const tiny = create(provider, false, 12).agent;
     await ask(tiny, 'Short?');
     assert.equal(requests[5].messages.length, 2);
@@ -108,6 +110,13 @@ for (const provider of ['openai', 'gemini', 'deepseek', 'local', 'anthropic']) {
     assert.equal(continued[5].content[0].text, 'Part two.');
     assert.doesNotMatch(JSON.stringify(continued), /load_tools|<live-state>|\[excerpt\]/);
     assert.equal(replies.length, 0);
+    replies.push(assistant(text('Visible.')), assistant(text('Okay.')));
+    await ask(agent, 'Make a flowchart on screen');
+    const drawing = requests.at(-1).tools;
+    assert.equal(drawing.filter(t => t.name === 'draw').length, 1);
+    assert.ok(!resolveToolSchema(drawing.find(t => t.name === LOAD_TOOLS)).properties.names.items.enum.includes('draw'));
+    await ask(agent, 'Hello');
+    assert.deepEqual(requests.at(-1).tools, first.tools, 'drawing does not inflate the next request');
     const interrupted = [user('Earlier question'), user('Interrupted question')];
     const resumed = new ApiChat({ provider, model: 'fixture', priorMessages: interrupted, tools: [],
       promptCacheKey: 'roamies-fixture', transportSessionId: 'roamies-fixture',

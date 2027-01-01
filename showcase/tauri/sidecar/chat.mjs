@@ -56,13 +56,20 @@ function toolPreview(p) {
 
 export const LOAD_TOOLS = 'load_tools';
 
+export function wantsDrawing(content) {
+  const text = Array.isArray(content) ? content.find(p => p.type === 'text')?.text : content;
+  return /\b(draw(?:ing)?|diagrams?|sketch|flow ?charts?|mind ?maps?|charts?|graphs?|plots?|timelines?|infographics?|visuali[sz](?:e|ation)|illustrate|annotate|circle|highlight|point (?:at|to|out)|show me (?:how|where)|explain|teach me|compare|how (?:do|does) .+ work)\b/i.test(text ?? '');
+}
+
 // gg-agent refreshes its tool map each model call. Append the real tools, never a proxy executor.
-function catalog(all) {
+function catalog(all, drawing = false) {
   const tools = all.filter(t => CHAT_TOOLS.has(t.name));
-  const extra = new Map(all.filter(t => !CHAT_TOOLS.has(t.name)).map(t => [t.name, t]));
+  const draw = drawing && all.find(t => t.name === 'draw');
+  if (draw) tools.push(draw);
+  const extra = new Map(all.filter(t => !tools.includes(t)).map(t => [t.name, t]));
   if (extra.size) tools.push({
     name: LOAD_TOOLS,
-    description: 'Load additional tools for this request. Choose names from the list, then call the loaded tools. For charts, maps, explanations or screen annotations load draw. Loading alone performs no action.',
+    description: `Load additional tools for this request. Choose names from the list, then call the loaded tools.${draw ? '' : ' For charts, maps, explanations or screen annotations load draw.'} Loading alone performs no action.`,
     parameters: z.object({ names: z.array(z.enum([...extra.keys()])).min(1).max(8) }),
     execute: async ({ names }) => {
       for (const name of names) {
@@ -106,6 +113,7 @@ function localHistory(messages) {
 export class ApiChat extends Agent {
   #before;
   #menu;
+  #drawing;
   constructor({ toolSearch, ...options }) {
     const menu = toolSearch ? catalog(options.tools) : null;
     super({
@@ -117,11 +125,16 @@ export class ApiChat extends Agent {
       },
     });
     this.#menu = menu;
+    if (menu) this.#drawing = catalog(options.tools, true);
   }
-  prompt(content) {
+  prompt(content, words = content) {
     if (this.running) throw new Error('Agent is already running');
     this.#before = [...forDisk(this.getMessages()), { role: 'user', content }];
-    this.#menu?.reset();
+    if (this.#menu) {
+      const menu = wantsDrawing(words) ? this.#drawing : this.#menu;
+      menu.reset();
+      this.options.tools = menu.tools;
+    }
     return super.prompt(content);
   }
   getMessages() {

@@ -7,7 +7,7 @@ import { environmentSecrets, redactValue, resolveToolSchema } from '@kenkaiiii/g
 import { recordClaudeCodeRateLimit } from '@kenkaiiii/gg-core';
 import { ZodError, prettifyError } from 'zod';
 import crypto from 'node:crypto';
-import { CHAT_TOOLS, resultText } from './chat.mjs';
+import { CHAT_TOOLS, resultText, wantsDrawing } from './chat.mjs';
 
 const MCP_SERVER = 'gg';
 const TOOL_PREFIX = `mcp__${MCP_SERVER}__`;
@@ -24,6 +24,8 @@ const SPARE_IDLE_MS = 5 * 60_000; // a warm process unused this long is let go (
 
 // Claude Code runs our tools side by side only when they're marked read-only; the rest wait for each other.
 export const READ_ONLY_TOOLS = new Set(['web_search', 'web_fetch', 'read_file', 'list_files', 'search_files', 'take_screenshot', 'read_window', 'list_windows', 'desktop_snapshot', 'see_photo', 'about_roamies', 'list_commitments', 'list_jobs', 'use_skill']);
+
+export const canReplayTools = names => [...names].every(name => READ_ONLY_TOOLS.has(name));
 
 const stripToolPrefix = (name) => (name.startsWith(TOOL_PREFIX) ? name.slice(TOOL_PREFIX.length) : name);
 const effortForThinking = (level) => (!level ? undefined : level === 'ultra' ? 'max' : level);
@@ -237,7 +239,7 @@ const preview = (c) => (typeof c === 'string' ? c : c.map((b) => (b.type === 'te
 const toMcpContent = (c) => (typeof c === 'string' ? (c ? [{ type: 'text', text: c }] : [])
   : c.map((b) => (b.type === 'text' ? { type: 'text', text: b.text } : b.type === 'image' ? { type: 'image', data: b.data, mimeType: b.mediaType } : { type: 'text', text: `[${b.mediaType} omitted: not supported here]` })));
 
-function createToolBridge({ tools, toolSearch, signal, maxToolResultChars, onEvent }) {
+function createToolBridge({ tools, toolSearch, drawing, signal, maxToolResultChars, onEvent }) {
   const results = new Map(), invalidCounts = new Map();
   async function callTool(name, args, toolCallId, cancel) {
     const t0 = Date.now();
@@ -297,7 +299,7 @@ function createToolBridge({ tools, toolSearch, signal, maxToolResultChars, onEve
               list.push({
                 name: tool.name, description: tool.description, inputSchema: resolveToolSchema(tool),
                 ...(READ_ONLY_TOOLS.has(tool.name) ? { annotations: { readOnlyHint: true } } : {}),
-                _meta: { 'anthropic/alwaysLoad': !toolSearch || CHAT_TOOLS.has(tool.name) },
+                _meta: { 'anthropic/alwaysLoad': !toolSearch || CHAT_TOOLS.has(tool.name) || (drawing && tool.name === 'draw') },
               });
             } catch {} // unconvertible schema: left out
           }
@@ -348,7 +350,7 @@ const isAbortLike = (err) => /abort/i.test(err instanceof Error ? err.message : 
 // prompt, tools, session to resume) starts cold as before. At most one, let go after SPARE_IDLE_MS unused.
 let spare = null;
 const sha = (x) => crypto.createHash('sha256').update(typeof x === 'string' ? x : JSON.stringify(x)).digest('hex').slice(0, 16);
-const spareKey = (o, resume) => sha([o.executable, o.cwd, o.model, sha(o.system ?? ''), (o.tools ?? []).map((t) => t.name), !!o.toolSearch, o.maxTurns ?? 0, o.thinking ?? null, resume ?? null, sha(o.env ?? {})]);
+const spareKey = (o, resume) => sha([o.executable, o.cwd, o.model, sha(o.system ?? ''), (o.tools ?? []).map((t) => t.name), !!o.toolSearch, !!o.drawing, o.maxTurns ?? 0, o.thinking ?? null, resume ?? null, sha(o.env ?? {})]);
 export function closeSpare() {
   const s = spare; spare = null;
   if (!s) return;
@@ -362,7 +364,7 @@ export const MAX_TOOL_DESCRIPTION = 16_384;
 function sdkOptions(o, resume, link) {
   const toolSearch = !!o.toolSearch;
   const builtins = toolSearch ? ['ToolSearch'] : [];
-  const bridge = createToolBridge({ tools: o.tools ?? [], toolSearch, signal: () => link.signal, onEvent: (event) => link.onEvent?.(event) });
+  const bridge = createToolBridge({ tools: o.tools ?? [], toolSearch, drawing: !!o.drawing, signal: () => link.signal, onEvent: (event) => link.onEvent?.(event) });
   const allowedTools = [...builtins, ...bridge.allowedTools()];
   const abortController = new AbortController();
   const effort = effortForThinking(o.thinking);
@@ -527,13 +529,13 @@ export class ClaudeCodeAgent {
     warmSpare(this.options, resumeId(this.resume, [...this.messages, { role: 'user', content: '' }]));
   }
   setSignal(signal) { this.options = { ...this.options, signal }; }
-  prompt(content) {
+  prompt(content, words = content) {
     if (this.#running) throw new Error('Agent is already running');
     this.#running = true;
     this.messages.push({ role: 'user', content });
-    return new AgentStream(this.#run(), () => { this.#running = false; });
+    return new AgentStream(this.#run(wantsDrawing(words)), () => { this.#running = false; });
   }
-  async *#run() {
+  async *#run(drawing) {
     const o = this.options;
     const fitted = o.transformContext ? await o.transformContext(this.messages, {}) : this.messages;
     const resume = resumeId(this.resume, this.messages, fitted);
@@ -543,7 +545,7 @@ export class ClaudeCodeAgent {
     let sessionId = resume;
     try {
       return yield* claudeCodeLoop(loopMsgs, {
-        ...o, resume,
+        ...o, resume, drawing: !!o.toolSearch && drawing,
         onSessionId: (id) => { sessionId = id; },
         onRateLimit: o.onRateLimit ?? ((info) => void recordClaudeCodeRateLimit(info).catch(() => {})),
       });
